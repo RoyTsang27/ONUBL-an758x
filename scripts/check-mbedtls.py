@@ -18,8 +18,8 @@ def check(root):
             raise ValueError("cannot determine Mbed TLS version from source headers")
         version.append(int(match[1]))
     version = tuple(version)
-    if version[:2] != (3, 6) or version[2] < 7:
-        raise ValueError("TF-A requires Mbed TLS 3.6.7 or later 3.6.x; found " +
+    if version[:2] != (3, 6) or version[2] < 8:
+        raise ValueError("TF-A requires Mbed TLS 3.6.8 or later 3.6.x; found " +
                          ".".join(map(str, version)))
     return version
 

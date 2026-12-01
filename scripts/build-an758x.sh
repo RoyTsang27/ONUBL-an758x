@@ -10,7 +10,7 @@ usage: build-an758x.sh <hg5382a|hg5585f-ct|hg5585f-cu|hm2004-du|xg2010g|xr1710g|
 Required environment:
   CROSS_COMPILE         AArch64 toolchain prefix
   ARM32_CROSS_COMPILE   Arm bare-metal toolchain prefix for BL2
-  MBEDTLS_DIR           Mbed TLS 3.6.7 or later 3.6.x source directory
+  MBEDTLS_DIR           Mbed TLS 3.6.8 or later 3.6.x source directory
 
 Optional environment:
   BUILD_ROOT            Build workspace (default: <repo>/build)
