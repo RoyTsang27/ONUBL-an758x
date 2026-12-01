@@ -48,12 +48,17 @@ jobs:
             python3 python3-pyelftools swig
 
       - name: Download Mbed TLS
+        env:
+          MBEDTLS_VERSION: '3.6.8'
+          MBEDTLS_SHA256: 'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b'
         run: |
-          curl -fL --retry 3 -o mbedtls.tar.bz2 https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
-          printf '%s  %s\n' 'a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6' 'mbedtls.tar.bz2' | sha256sum -c -
-          mkdir mbedtls-3.6.7
-          tar -xjf mbedtls.tar.bz2 --strip-components=1 -C mbedtls-3.6.7
-          echo "MBEDTLS_DIR=$PWD/mbedtls-3.6.7" >> "$GITHUB_ENV"
+          release="mbedtls-$MBEDTLS_VERSION"
+          curl -fL --retry 3 -o mbedtls.tar.bz2 \
+            "https://github.com/Mbed-TLS/mbedtls/releases/download/$release/$release.tar.bz2"
+          printf '%s  %s\n' "$MBEDTLS_SHA256" mbedtls.tar.bz2 | sha256sum -c -
+          mkdir "$release"
+          tar -xjf mbedtls.tar.bz2 --strip-components=1 -C "$release"
+          echo "MBEDTLS_DIR=$PWD/$release" >> "$GITHUB_ENV"
 
       - name: Check recovery, persistence and TF-A security
         run: |
@@ -167,22 +172,23 @@ jobs:
               for name in files:
                   if Path(name).is_file():
                       archive.write(name, name)
-          review_base = '670b2eec9354008d16e151543df76edc416cb4b8'
-          review_patch = output / 'ONUBL-2026-11-24.patch'
+          review_base = '66e26a74d59c3256f2f25ba647a42b23b7380c94'
+          review_date = '2026-12-01'
+          review_patch = output / f'ONUBL-{review_date}.patch'
           review_patch.write_bytes(git('diff', '--cached', '--binary', review_base))
           review_files = git('diff', '--cached', '--name-only', '--diff-filter=ACMRTUXB',
                              '-z', review_base).decode().split('\0')[:-1]
-          with zipfile.ZipFile(output / 'ONUBL-2026-11-24-replacements.zip',
+          with zipfile.ZipFile(output / f'ONUBL-{review_date}-replacements.zip',
                                'w', zipfile.ZIP_DEFLATED) as archive:
               for name in review_files:
                   archive.write(name, name)
-                  destination = output / '2026-11-24-replacement-files' / name
+                  destination = output / f'{review_date}-replacement-files' / name
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copyfile(name, destination)
           subprocess.run(['git', 'apply', '--reverse', '--check', str(review_patch)], check=True)
           manifest = {'baseline': baseline,
                       'security_baseline': security_base,
-                      'security_review_date': '2026-11-24',
+                      'security_review_date': review_date,
                       'review_baseline': review_base,
                       'review_changed_files': review_files,
                       'upstream': '5508406582f6f7120dce0c4b3059819a41788db2',
