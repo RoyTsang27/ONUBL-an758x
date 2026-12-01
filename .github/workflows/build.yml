@@ -53,8 +53,10 @@ jobs:
           MBEDTLS_SHA256: 'bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b'
         run: |
           release="mbedtls-$MBEDTLS_VERSION"
-          curl -fL --retry 3 -o mbedtls.tar.bz2 \
-            "https://github.com/Mbed-TLS/mbedtls/releases/download/$release/$release.tar.bz2"
+          # A new URL avoids cached redirects with expired release asset signatures.
+          download="https://github.com/Mbed-TLS/mbedtls/releases/download/$release/$release.tar.bz2"
+          curl -fL --retry 3 --retry-all-errors -o mbedtls.tar.bz2 \
+            "$download?ci=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf '%s  %s\n' "$MBEDTLS_SHA256" mbedtls.tar.bz2 | sha256sum -c -
           mkdir "$release"
           tar -xjf mbedtls.tar.bz2 --strip-components=1 -C "$release"
@@ -101,6 +103,38 @@ jobs:
         with:
           name: an758x-${{ matrix.target }}
           path: output/${{ matrix.target }}/an75*
+          if-no-files-found: error
+
+  firmware:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download device builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: an758x-*
+          path: firmware
+          merge-multiple: false
+
+      - name: Verify device checksums
+        run: |
+          shopt -s nullglob
+          targets=(firmware/an758x-*/)
+          test "${#targets[@]}" -gt 0
+          for target in "${targets[@]}"; do
+            (
+              cd "$target"
+              sums=(*-SHA256SUMS)
+              test "${#sums[@]}" -eq 1
+              sha256sum --strict -c "${sums[0]}"
+            )
+          done
+
+      - name: Upload combined firmware ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ONUBL-AN758x-firmware
+          path: firmware/
           if-no-files-found: error
 
   source:
