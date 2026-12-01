@@ -310,8 +310,8 @@ with tempfile.TemporaryDirectory() as directory:
     include = Path(directory) / 'include/mbedtls'
     include.mkdir(parents=True)
     for version, accepted in [((3, 4, 1), False), ((3, 6, 0), False),
-                              ((3, 6, 6), False), ((3, 6, 7), True),
-                              ((3, 6, 8), True), ((4, 2, 0), False)]:
+                              ((3, 6, 7), False), ((3, 6, 8), True),
+                              ((3, 6, 9), True), ((4, 2, 0), False)]:
         (include / 'build_info.h').write_text(''.join(
             '#define MBEDTLS_VERSION_' + part + ' ' + str(number) + '\n'
             for part, number in zip(('MAJOR', 'MINOR', 'PATCH'), version)))
