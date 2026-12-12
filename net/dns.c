@@ -185,12 +185,11 @@ static void dns_handler(uchar *pkt, unsigned dest, struct in_addr sip,
 		}
 	}
 
-	if (found && &p[12] < e) {
+	if (found) {
 		dlen = get_unaligned_be16(p+10);
 		p += 12;
-		memcpy(&ip_addr, p, 4);
-
-		if (p + dlen <= e) {
+		if (dlen == sizeof(ip_addr.s_addr) && e - p >= dlen) {
+			memcpy(&ip_addr, p, dlen);
 			ip_to_string(ip_addr, ip_str);
 			printf("%s\n", ip_str);
 			if (net_dns_env_var)
