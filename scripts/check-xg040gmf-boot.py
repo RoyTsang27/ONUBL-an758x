@@ -101,7 +101,7 @@ def inspect_control_dtb(dtb):
                                        text=True).strip()
 
     lan1 = prop('/chosen', 'u-boot,recovery-ethernet')
-    phy = '/system-controller@1fb00000/mdio-bus@c8/ethernet-phy@f'
+    phy = '/soc/system-controller@1fb00000/mdio-bus@c8/ethernet-phy@f'
     require(prop('/', 'model') == 'Nokia XG-040G-MF', 'Incorrect U-Boot device tree')
     require(prop(lan1, 'reg', 'x') == '3' and prop(lan1, 'status') == 'okay'
             and prop(lan1, 'phy-mode') == '2500base-x',
