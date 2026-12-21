@@ -47,6 +47,7 @@ def function(source, name):
 
 
 PREAMBLE = r'''
+#include <arpa/inet.h>
 #include <assert.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -66,9 +67,12 @@ typedef uint8_t u8_t;
 typedef unsigned long phys_addr_t;
 typedef int err_t;
 typedef int ofnode;
+typedef struct in_addr ip4_addr_t;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define CONFIG_IS_ENABLED(x) 1
+#define IS_ENABLED(x) 1
+#define UCLASS_ETH 1
 #define CONFIG_SYS_LOAD_ADDR 0
 #define CONFIG_HTTPD_SERVER_IP "192.168.0.1"
 #define CONFIG_HTTPD_SERVER_NETMASK "255.255.255.0"
@@ -84,15 +88,20 @@ typedef int ofnode;
 struct cmd_tbl { int unused; };
 struct mtd_info { u64 size; };
 struct blk_desc { u64 lba; u32 blksz; };
-struct udevice { int unused; };
-struct netif { int unused; };
+struct udevice { const char *name; };
+struct netif { ip4_addr_t ip, mask, gw; };
 struct fs_file { const char *data; int len, index, flags; void *pextension; };
 struct pbuf { size_t tot_len; const void *data; };
 static unsigned char ram[8192];
 static struct { phys_addr_t ram_base, ram_size, start_addr_sp; } global_data;
 #define gd (&global_data)
 static struct mtd_info whole_mtd = { sizeof(ram) };
-static struct udevice eth_dev;
+static struct udevice eth_dev = { "test switch" };
+static struct udevice lan1_dev = { "test LAN1" };
+static struct udevice *selected_dev = &eth_dev;
+static struct udevice *dhcp_dev;
+static int net_lwip_eth_started;
+static bool prefer_lan1, lan1_link, lock_switch, set_ethprime;
 static struct netif test_netif;
 static const char version_string[] = "test";
 static const char httpd_page[] = "page";
@@ -107,7 +116,11 @@ static bool mtd_is_partition(const struct mtd_info *mtd) { return false; }
 static int blk_get_device_by_str(const char *a,const char *b,struct blk_desc **d) { return -1; }
 static ofnode ofnode_root(void) { return 0; }
 static const char *ofnode_read_string(ofnode n,const char *s) { return "test board"; }
-static const char *env_get(const char *s) { return NULL; }
+static const char *env_get(const char *s) {
+    if (!strcmp(s, "ethrotate") && lock_switch) return "no";
+    if (!strcmp(s, "ethprime") && set_ethprime) return "test switch";
+    return NULL;
+}
 static ulong env_get_ulong(const char *s,int b,ulong def) { return (ulong)ram; }
 static int env_set_hex(const char *s,ulong v) { env_writes++; return 0; }
 static int env_set(const char *s,const char *v) { env_writes++; return 0; }
@@ -121,17 +134,41 @@ static void unmap_sysmem(void *p) {}
 static void pbuf_copy_partial(struct pbuf *p,void *d,size_t s,size_t o) { memcpy(d,(const char *)p->data+o,s); }
 static ulong get_timer(ulong t) { return ++current_tick; }
 static int webconsole_register(void) { return start_error; }
-static int net_lwip_eth_start(void) { starts++; return network_fail; }
-static void net_lwip_eth_stop(void) {}
-static struct udevice *eth_get_dev(void) { return &eth_dev; }
-static struct netif *net_lwip_new_netif(struct udevice *d) { return &test_netif; }
+static void net_init(void) {}
+static void eth_halt(void) {}
+static void eth_set_current(void) { selected_dev = &eth_dev; }
+static void eth_set_dev(struct udevice *dev) { selected_dev = dev; }
+static ofnode ofnode_get_chosen_node(const char *name) { return prefer_lan1; }
+static bool ofnode_valid(ofnode node) { return node != 0; }
+static int uclass_get_device_by_ofnode(int id, ofnode node, struct udevice **dev) {
+    *dev = &lan1_dev;
+    return 0;
+}
+static int eth_init(void) {
+    starts++;
+    if (selected_dev == &lan1_dev && !lan1_link) selected_dev = &eth_dev;
+    return network_fail;
+}
+static void net_lwip_eth_stop(void) { net_lwip_eth_started--; }
+static struct udevice *eth_get_dev(void) { return selected_dev; }
+static struct netif *net_lwip_new_netif(struct udevice *d) {
+    assert(d == selected_dev);
+    memset(&test_netif, 0, sizeof(test_netif));
+    return &test_netif;
+}
+static void ip4_addr_set_zero(ip4_addr_t *addr) { addr->s_addr = 0; }
+static int ip4addr_aton(const char *text,ip4_addr_t *addr) { return inet_pton(AF_INET,text,addr); }
+static const ip4_addr_t *netif_ip4_gw(struct netif *n) { return &n->gw; }
+static void netif_set_addr(struct netif *n,const ip4_addr_t *ip,const ip4_addr_t *mask,const ip4_addr_t *gw) {
+    n->ip = *ip; n->mask = *mask; n->gw = *gw;
+}
 static void net_lwip_remove_netif(struct netif *n) {}
 static int net_lwip_rx(struct udevice *d,struct netif *n) { return 0; }
 static void led_activity_blink(void) {}
 static void led_activity_on(void) {}
 static void httpd_init(void) {}
 static void httpd_stop(void) {}
-static int uboot_httpd_dhcp_start(struct netif *n) { dhcp_starts++; return 0; }
+static int uboot_httpd_dhcp_start(struct netif *n) { dhcp_dev = selected_dev; dhcp_starts++; return 0; }
 static void uboot_httpd_dhcp_stop(void) {}
 static void clear_ctrlc(void) {}
 static int ctrlc(void) { return 1; }
@@ -154,6 +191,7 @@ static int board_data_find(const char *s,struct http_storage_request *r) {
 def main():
     source = (ROOT / 'net/lwip/httpd.c').read_text()
     command = (ROOT / 'cmd/lwip/httpd.c').read_text()
+    network = (ROOT / 'net/lwip/net-lwip.c').read_text()
     header = (ROOT / 'include/net/httpd-json.h').read_text()
     header = re.sub(r'^#include.*$', '', header, flags=re.M)
     header = header.replace('#define JSMN_STRICT', '#define JSMN_STRICT\n' +
@@ -166,7 +204,9 @@ def main():
                 'httpd_post_begin', 'httpd_post_receive_data', 'httpd_post_finished',
                 'storage_name_valid', 'parse_task', 'uboot_httpd_is_running',
                 'uboot_httpd_start_mode', 'uboot_httpd_start']
-    harness = '\n'.join([PREAMBLE, header, globals_, BOARD_STUBS] +
+    harness = '\n'.join([PREAMBLE, header, globals_, BOARD_STUBS,
+                         function(network, 'net_lwip_eth_start_selected'),
+                         function(network, 'net_lwip_eth_start_for_recovery')] +
                         [function(source, name) for name in selected] +
                         [function(command, 'do_httpd'),
                          (ROOT / 'test/airoha/recovery_security.c').read_text()])

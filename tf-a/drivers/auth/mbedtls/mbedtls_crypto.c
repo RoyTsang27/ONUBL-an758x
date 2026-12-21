@@ -23,6 +23,14 @@
 
 #include <plat/common/platform.h>
 
+#if MBEDTLS_VERSION_NUMBER >= 0x03060000 && MBEDTLS_VERSION_NUMBER < 0x04000000
+/* Mbed TLS 3.6 moved this declaration out of the public X.509 header. */
+int mbedtls_x509_get_sig_alg(const mbedtls_x509_buf *sig_oid,
+			   const mbedtls_x509_buf *sig_params,
+			   mbedtls_md_type_t *md_alg,
+			   mbedtls_pk_type_t *pk_alg, void **sig_opts);
+#endif
+
 #define LIB_NAME		"mbed TLS"
 
 #if defined(CONFIG_ECNT) && defined(IMAGE_BL31)

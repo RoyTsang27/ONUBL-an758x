@@ -258,6 +258,13 @@ mkdir -p "$packaged"
 	--nt-fw "$board_output/u-boot.lzma" \
 	"$packaged/$artifact_prefix-bl31-u-boot.fip"
 
+if [ "$board" = xg-040g-mf ]; then
+	python3 "$script_dir/check-xg040gmf-boot.py" \
+		"$packaged/$artifact_prefix-preloader.bin" \
+		"$packaged/$artifact_prefix-bl31-u-boot.fip" \
+		--dtb "$board_output/u-boot.dtb"
+fi
+
 sh "$repo_dir/scripts/sign-an758x-fip.sh" "$tfa_build" \
 	"$packaged/$artifact_prefix-preloader.bin" \
 	"$packaged/$artifact_prefix-bl31-u-boot.fip"

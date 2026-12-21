@@ -33,6 +33,7 @@
 #include <linux/mtd/mtd.h>
 #include <lwip/apps/fs.h>
 #include <lwip/apps/httpd.h>
+#include <lwip/ip4_addr.h>
 #include <lwip/pbuf.h>
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -1819,6 +1820,7 @@ int uboot_httpd_start_mode(bool with_dhcp, bool privileged)
 	const char *recovery_addr;
 	const char *recovery_mask;
 	const char *ipaddr;
+	ip4_addr_t ip, mask;
 	int ret;
 
 	if (httpd_running)
@@ -1830,18 +1832,22 @@ int uboot_httpd_start_mode(bool with_dhcp, bool privileged)
 	recovery_addr = env_get("httpd_ipaddr");
 	if (!recovery_addr || !*recovery_addr)
 		recovery_addr = CONFIG_HTTPD_SERVER_IP;
+	ip4_addr_set_zero(&ip);
+	ip4addr_aton(recovery_addr, &ip);
 	env_set("ipaddr", recovery_addr);
 
 	recovery_mask = env_get("httpd_netmask");
 	if (!recovery_mask || !*recovery_mask)
 		recovery_mask = CONFIG_HTTPD_SERVER_NETMASK;
+	ip4_addr_set_zero(&mask);
+	ip4addr_aton(recovery_mask, &mask);
 	env_set("netmask", recovery_mask);
 
 	ret = webconsole_register();
 	if (ret)
 		return ret;
 
-	ret = net_lwip_eth_start();
+	ret = net_lwip_eth_start_for_recovery();
 	if (ret)
 		return ret;
 
@@ -1851,6 +1857,8 @@ int uboot_httpd_start_mode(bool with_dhcp, bool privileged)
 		net_lwip_eth_stop();
 		return -ENODEV;
 	}
+
+	netif_set_addr(netif, &ip, &mask, netif_ip4_gw(netif));
 
 	httpd_running = true;
 	/* The cyclic LED timer shares the recovery network polling loop. */
@@ -1882,8 +1890,8 @@ int uboot_httpd_start_mode(bool with_dhcp, bool privileged)
 	}
 
 	ipaddr = env_get("ipaddr");
-	printf("HTTP management: http://%s/  (%s)\n",
-	       ipaddr, with_dhcp ? "DHCP enabled" : "static address");
+	printf("HTTP management on %s: http://%s/  (%s)\n",
+	       udev->name, ipaddr, with_dhcp ? "DHCP enabled" : "static address");
 	printf("Recovery privileges: %s\n",
 	       httpd_privileged ? "FULL (manual/physical recovery)" :
 	       "SAFE (automatic fallback)");

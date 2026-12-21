@@ -2,6 +2,12 @@
 
 #include "an758x-recovery-layout-u-boot.dtsi"
 
+/ {
+	chosen {
+		u-boot,recovery-ethernet = &gdm3;
+	};
+};
+
 status_led: &{/leds/led-2} {
 };
 

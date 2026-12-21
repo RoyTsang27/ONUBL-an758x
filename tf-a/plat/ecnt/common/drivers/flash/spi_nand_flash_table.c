@@ -18,6 +18,11 @@
  *======================================================================================
  */
 
+#ifdef FLASH_TABLE_OPEN
+#include <stdio.h>
+#include <stdlib.h>
+#endif
+
 #include <ecnt_spi_nand_flash.h>
 
 #if !defined(TCSUPPORT_BL2_OPTIMIZATION) || defined(FLASH_TABLE_OPEN) || !defined(IMAGE_BL2)
@@ -2363,9 +2368,6 @@ SPI_NAND_FLASH_RTN_T scan_spi_nand_table(struct SPI_NAND_FLASH_INFO_T *ptr_rtn_d
 }
 #else
 
-#include <stdio.h>
-#include <stdlib.h>
-
 int main(void){
 	int num=sizeof(spi_nand_flash_tables) / sizeof(spi_nand_flash_tables[0]);
 	int i;
@@ -2373,7 +2375,7 @@ int main(void){
 	int name_len = 0;
 	unsigned int total_size = 0;
 	int buf_size = 1000000; //16M
-	struct bl2_flash_H flash_h;
+	struct bl2_flash_H flash_h = {0};
 	char *buf = NULL;
 	fp = fopen("flash_table.bin","w+");
 	if(fp == NULL){

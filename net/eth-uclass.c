@@ -349,9 +349,12 @@ int eth_init(void)
 			debug("Trying %s\n", current->name);
 
 			ret = eth_start_udev(current);
-			if (ret < 0)
-				ret = eth_errno;
-			else
+			if (!ret) {
+				eth_set_dev(current);
+				eth_current_changed();
+				break;
+			}
+			if (ret == -EINTR)
 				break;
 
 			debug("FAIL\n");

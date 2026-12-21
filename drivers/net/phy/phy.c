@@ -224,13 +224,11 @@ int genphy_config_aneg(struct phy_device *phydev)
  */
 int genphy_update_link(struct phy_device *phydev)
 {
-	unsigned int mii_reg;
+	int mii_reg;
 
-	/*
-	 * Wait if the link is up, and autonegotiation is in progress
-	 * (ie - we're capable and it's not done)
-	 */
 	mii_reg = phy_read(phydev, MDIO_DEVAD_NONE, MII_BMSR);
+	if (mii_reg < 0)
+		return mii_reg;
 
 	/*
 	 * If we already saw the link up, and it hasn't gone down, then
@@ -267,19 +265,20 @@ int genphy_update_link(struct phy_device *phydev)
 				printf(".");
 
 			mii_reg = phy_read(phydev, MDIO_DEVAD_NONE, MII_BMSR);
+			if (mii_reg < 0) {
+				puts(" MDIO read failed\n");
+				return mii_reg;
+			}
 			mdelay(50);	/* 50 ms */
 		}
 		printf(" done\n");
-		phydev->link = 1;
-	} else {
-		/* Read the link a second time to clear the latched state */
-		mii_reg = phy_read(phydev, MDIO_DEVAD_NONE, MII_BMSR);
-
-		if (mii_reg & BMSR_LSTATUS)
-			phydev->link = 1;
-		else
-			phydev->link = 0;
 	}
+
+	/* Read again to clear the latched link state, even after negotiation. */
+	mii_reg = phy_read(phydev, MDIO_DEVAD_NONE, MII_BMSR);
+	if (mii_reg < 0)
+		return mii_reg;
+	phydev->link = !!(mii_reg & BMSR_LSTATUS);
 
 	return 0;
 }
