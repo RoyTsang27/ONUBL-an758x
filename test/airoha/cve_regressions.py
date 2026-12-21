@@ -770,3 +770,39 @@ int main(void)
 '''
 compile_run(fat_fixture + function(fat_source, 'flush_dirty_fat_buffer') +
             function(fat_source, 'set_fatent_value') + fat_cases, 'fat_cache')
+
+# Compare bounded query names against DNS labels without network I/O.
+dns_source = (repo / 'lib/lwip/lwip/src/core/dns.c').read_text()
+dns_fixture = r'''
+#include <assert.h>
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef uint16_t u16_t;
+typedef uint8_t u8_t;
+#define lwip_tolower(x) tolower((unsigned char)(x))
+struct pbuf { const unsigned char *data; size_t len; };
+static int pbuf_try_get_at(const struct pbuf *p, u16_t offset)
+{
+    return offset < p->len ? p->data[offset] : -1;
+}
+'''
+dns_cases = r'''
+int main(void)
+{
+    static const unsigned char labels[] = {7, 'E', 'x', 'a', 'm', 'p', 'l', 'e',
+                                          3, 'C', 'o', 'm', 0};
+    struct pbuf p = {labels, sizeof(labels)};
+    assert(dns_compare_name("example.com", &p, 0) == sizeof(labels));
+    assert(dns_compare_name("example.com.", &p, 0) == sizeof(labels));
+    assert(dns_compare_name("example", &p, 0) == 0xffff);
+    assert(dns_compare_name("example.co.uk", &p, 0) == 0xffff);
+    assert(dns_compare_name("example.community", &p, 0) == 0xffff);
+    assert(dns_compare_name("exa.mple.com", &p, 0) == 0xffff);
+    p.len--;
+    assert(dns_compare_name("example.com", &p, 0) == 0xffff);
+    puts("PASS: lwIP DNS accepts complete names and rejects mismatched or truncated labels");
+}
+'''
+compile_run(dns_fixture + function(dns_source, 'dns_compare_name') + dns_cases,
+            'lwip_dns')

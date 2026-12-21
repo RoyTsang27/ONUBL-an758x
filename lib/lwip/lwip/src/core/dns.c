@@ -695,51 +695,37 @@ dns_lookup(const char *name, size_t hostnamelen, ip_addr_t *addr LWIP_DNS_ADDRTY
 static u16_t
 dns_compare_name(const char *query, struct pbuf *p, u16_t start_offset)
 {
-  int n;
   u16_t response_offset = start_offset;
 
-  do {
-    n = pbuf_try_get_at(p, response_offset);
-    if ((n < 0) || (response_offset == 0xFFFF)) {
-      /* error or overflow */
+  for (;;) {
+    int len = pbuf_try_get_at(p, response_offset);
+
+    /* The question must contain ordinary labels, as in the sent query. */
+    if (len < 0 || len > 63 || response_offset == 0xFFFF) {
       return 0xFFFF;
     }
     response_offset++;
-    /** @see RFC 1035 - 4.1.4. Message compression */
-    if ((n & 0xc0) == 0xc0) {
-      /* Compressed name: cannot be equal since we don't send them */
-      return 0xFFFF;
-    } else {
-      /* Not compressed name */
-      while (n > 0) {
-        int c = pbuf_try_get_at(p, response_offset);
-        if (c < 0) {
-          return 0xFFFF;
-        }
-        if (lwip_tolower((*query)) != lwip_tolower((u8_t)c)) {
-          return 0xFFFF;
-        }
-        if (response_offset == 0xFFFF) {
-          /* would overflow */
-          return 0xFFFF;
-        }
-        response_offset++;
-        ++query;
-        --n;
-      }
-      ++query;
+    if (len == 0) {
+      return *query == '\0' ? response_offset : 0xFFFF;
     }
-    n = pbuf_try_get_at(p, response_offset);
-    if (n < 0) {
-      return 0xFFFF;
-    }
-  } while (n != 0);
 
-  if (response_offset == 0xFFFF) {
-    /* would overflow */
-    return 0xFFFF;
+    while (len-- > 0) {
+      int c = pbuf_try_get_at(p, response_offset);
+
+      if (c < 0 || *query == '\0' || *query == '.' ||
+          lwip_tolower(*query) != lwip_tolower((u8_t)c)) {
+        return 0xFFFF;
+      }
+      response_offset++;
+      query++;
+    }
+
+    if (*query == '.') {
+      query++;
+    } else if (*query != '\0') {
+      return 0xFFFF;
+    }
   }
-  return (u16_t)(response_offset + 1);
 }
 
 /**
