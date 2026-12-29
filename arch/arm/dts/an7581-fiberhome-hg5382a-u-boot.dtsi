@@ -2,6 +2,7 @@
 
 
 #include "an7581-u-boot.dtsi"
+#include "an7581-gpy211-lan1.dtsi"
 #include "an758x-recovery-layout-u-boot.dtsi"
 
 status_led: &{/leds/led-power} {

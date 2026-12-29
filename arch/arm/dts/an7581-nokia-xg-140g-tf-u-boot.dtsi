@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 
 #include "an7581-u-boot.dtsi"
+#include "an7581-en8811h-lan1.dtsi"
 #include "an758x-recovery-layout-u-boot.dtsi"
 
 status_led: &{/leds/led-power} {
@@ -27,4 +28,9 @@ status_led: &{/leds/led-power} {
 &gdm1 {
 	status = "okay";
 	bootph-all;
+};
+
+/* Provisional TF timing from the Bell reference. Does not apply to TF-S. */
+&en8811h {
+	reset-deassert-us = <2000000>;
 };

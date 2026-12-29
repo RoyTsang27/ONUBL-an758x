@@ -16,6 +16,12 @@ Hold Reset about one second after power-on to enter Web recovery.
 
 ## Supported devices / 支持机型
 
+[Ethernet wiring for all targets](docs/ETHERNET.md) lists the 2.5 GbE
+ports. U-Boot recovery uses the internal switch on every target.
+
+[各机型网口定义](docs/ETHERNET.md) 列出了 2.5G 端口。所有机型的 U-Boot
+恢复模式均使用内置交换机。
+
 | Target / 构建目标 | Device / 设备 | SoC | Storage / 存储 |
 | --- | --- | --- | --- |
 | `hg5382a` | FiberHome HG5382A | AN7581 | Parallel NAND |

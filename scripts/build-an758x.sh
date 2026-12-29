@@ -172,6 +172,7 @@ make -C "$repo_dir" O="$uboot_build" CROSS_COMPILE="$CROSS_COMPILE" \
 	"$defconfig"
 make -C "$repo_dir" O="$uboot_build" CROSS_COMPILE="$CROSS_COMPILE" \
 	-j"$jobs"
+python3 "$script_dir/check-an758x-ports.py" "$board" "$uboot_build/u-boot.dtb"
 "$lzma_tool" e "$uboot_build/u-boot.bin" "$board_output/u-boot.lzma"
 cp "$uboot_build/u-boot.bin" "$board_output/u-boot.bin"
 cp "$uboot_build/u-boot.dtb" "$board_output/u-boot.dtb"

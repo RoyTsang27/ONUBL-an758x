@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+/* HG5382A and HG5585F CT share this wiring. HG5585F CU uses the switch. */
+&mdio {
+	gpy211: ethernet-phy@7 {
+		compatible = "maxlinear,gpy211", "ethernet-phy-ieee802.3-c45";
+		reg = <7>;
+		reset-gpios = <&en7581_pinctrl 34 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <100000>;
+		reset-deassert-us = <100000>;
+		status = "disabled";
+	};
+};
+
+&gdm4 {
+	label = "lan1";
+	phy-mode = "2500base-x";
+	phy-handle = <&gpy211>;
+	status = "disabled";
+};

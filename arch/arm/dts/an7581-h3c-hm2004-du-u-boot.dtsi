@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 
 #include "an7581-u-boot.dtsi"
+#include "an7581-en8811h-phy.dtsi"
 #include "an758x-recovery-layout-u-boot.dtsi"
 
 status_led: &{/leds/led-power} {
@@ -21,4 +22,22 @@ status_led: &{/leds/led-power} {
 	/* Recovery networking requires gdm1 before relocation. */
 	status = "okay";
 	bootph-all;
+};
+
+/* Panel LAN1 uses NBQ0. The separate FTTR link on NBQ1 is not a LAN jack. */
+&gdm4 {
+	/delete-property/ pcs;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "disabled";
+
+	ethernet-port@0 {
+		compatible = "airoha,eth-port";
+		reg = <0>;
+		label = "lan1";
+		pcs-handle = <&eth_pcs>;
+		phy-mode = "2500base-x";
+		phy-handle = <&en8811h>;
+		status = "disabled";
+	};
 };

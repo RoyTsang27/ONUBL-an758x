@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 
 #include "an7581-u-boot.dtsi"
+#include "an7581-en8811h-phy.dtsi"
 #include "an758x-recovery-layout-u-boot.dtsi"
 
 status_led: &{/leds/led-status-green} {
@@ -26,4 +27,44 @@ status_led: &{/leds/led-status-green} {
 	/* Recovery networking requires gdm1 before relocation. */
 	status = "okay";
 	bootph-all;
+};
+
+&en8811h {
+	reset-assert-us = <1000000>;
+	reset-deassert-us = <100000>;
+};
+
+/* NBQ1 uses USB1 SerDes. U-Boot only drives the internal switch. */
+&{/soc} {
+	usb_pcs: pcs@1fa07000 {
+		compatible = "airoha,an7581-pcs-usb";
+		reg = <0 0x1fa07000 0 0x1000>,
+		      <0 0x1fa90000 0 0x60>,
+		      <0 0x1fa90a00 0 0x164>,
+		      <0 0x1fa94000 0 0x450>,
+		      <0 0x1fa96000 0 0x300>,
+		      <0 0x1fa9a000 0 0x600>;
+		reg-names = "pcs_mac", "hsgmii_an", "hsgmii_pcs",
+			    "multi_sgmii", "hsgmii_rate_adp", "pcs_ana";
+		airoha,scu = <&scuclk>;
+		#pcs-cells = <0>;
+		status = "disabled";
+	};
+};
+
+&gdm4 {
+	/delete-property/ pcs;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "disabled";
+
+	ethernet-port@1 {
+		compatible = "airoha,eth-port";
+		reg = <1>;
+		label = "lan3";
+		pcs-handle = <&usb_pcs>;
+		phy-mode = "2500base-x";
+		phy-handle = <&en8811h>;
+		status = "disabled";
+	};
 };

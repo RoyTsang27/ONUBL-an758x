@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+#include "an7581-en8811h-phy.dtsi"
+
+&gdm4 {
+	label = "lan1";
+	phy-mode = "2500base-x";
+	phy-handle = <&en8811h>;
+	status = "disabled";
+};
