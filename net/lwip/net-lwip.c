@@ -37,6 +37,37 @@ static uchar net_pkt_buf[(PKTBUFSRX) * PKTSIZE_ALIGN + PKTALIGN]
 const u8 net_bcast_ethaddr[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 char *pxelinux_configfile;
 
+/* Split a private copy of [ip:[port:]]file. NFS has no port field. */
+int net_lwip_parse_bootfile(char *arg, char **server, u16 *port, char **fname)
+{
+	char *first = strsep(&arg, ":");
+
+	if (!first || !*first)
+		return -EINVAL;
+	*server = arg ? first : NULL;
+	*fname = arg ? strsep(&arg, ":") : first;
+	if (arg) {
+		unsigned int value = 0;
+		const char *p;
+
+		if (!port || strchr(arg, ':'))
+			return -EINVAL;
+		for (p = *fname; *p; p++) {
+			if (*p < '0' || *p > '9')
+				return -EINVAL;
+			value = value * 10 + (*p - '0');
+			if (value > 65535)
+				return -EINVAL;
+		}
+		if (!value)
+			return -EINVAL;
+		*port = value;
+		*fname = arg;
+	}
+
+	return **fname ? 0 : -EINVAL;
+}
+
 static err_t net_lwip_tx(struct netif *netif, struct pbuf *p)
 {
 	struct udevice *udev = netif->state;

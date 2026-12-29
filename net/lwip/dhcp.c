@@ -17,11 +17,6 @@
 
 #define DHCP_TIMEOUT_MS 10000
 
-#ifdef CONFIG_CMD_TFTPBOOT
-/* Boot file obtained from DHCP (if present) */
-static char boot_file_name[DHCP_BOOT_FILE_LEN];
-#endif
-
 static void call_lwip_dhcp_fine_tmr(void *ctx)
 {
 	dhcp_fine_tmr();
@@ -37,6 +32,7 @@ static int dhcp_loop(struct udevice *udev)
 	unsigned long start;
 	struct netif *netif;
 	struct dhcp *dhcp;
+	int ret = CMD_RET_FAILURE;
 	bool bound;
 	int idx;
 
@@ -60,7 +56,7 @@ static int dhcp_loop(struct udevice *udev)
 	start = get_timer(0);
 
 	if (dhcp_start(netif))
-		return CMD_RET_FAILURE;
+		goto out;
 
 	call_lwip_dhcp_fine_tmr(NULL);
 
@@ -79,10 +75,8 @@ static int dhcp_loop(struct udevice *udev)
 
 	sys_untimeout(call_lwip_dhcp_fine_tmr, NULL);
 
-	if (!bound) {
-		net_lwip_remove_netif(netif);
-		return CMD_RET_FAILURE;
-	}
+	if (!bound)
+		goto out;
 
 	dhcp = netif_dhcp_data(netif);
 
@@ -109,11 +103,6 @@ static int dhcp_loop(struct udevice *udev)
 	env_set("dnsip", ip4addr_ntoa(dns_getserver(0)));
 	env_set("dnsip2", ip4addr_ntoa(dns_getserver(1)));
 #endif
-#ifdef CONFIG_CMD_TFTPBOOT
-	if (dhcp->boot_file_name[0] != '\0')
-		strncpy(boot_file_name, dhcp->boot_file_name,
-			sizeof(boot_file_name));
-#endif
 	if (CONFIG_IS_ENABLED(CMD_SNTP)) {
 		ntpserverip = sntp_getserver(1);
 		if (ntpserverip != IP_ADDR_ANY)
@@ -123,8 +112,13 @@ static int dhcp_loop(struct udevice *udev)
 	printf("DHCP client bound to address %pI4 (%lu ms)\n",
 	       &dhcp->offered_ip_addr, get_timer(start));
 
+	ret = CMD_RET_SUCCESS;
+out:
+	/* Keep the lease for subsequent commands, but drop the temporary client. */
+	dhcp_stop_without_release(netif);
+	dhcp_cleanup(netif);
 	net_lwip_remove_netif(netif);
-	return CMD_RET_SUCCESS;
+	return ret;
 }
 
 int do_dhcp(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])

@@ -74,7 +74,8 @@ enum tftp_error {
   TFTP_ERROR_ILLEGAL_OPERATION = 4,
   TFTP_ERROR_UNKNOWN_TRFR_ID   = 5,
   TFTP_ERROR_FILE_EXISTS       = 6,
-  TFTP_ERROR_NO_SUCH_USER      = 7
+  TFTP_ERROR_NO_SUCH_USER      = 7,
+  TFTP_ERROR_OPTION            = 8
 };
 
 #include <string.h>
@@ -91,6 +92,7 @@ struct tftp_state {
   const struct tftp_context *ctx;
   void *handle;
   struct pbuf *last_data;
+  struct pbuf *pending_wrq;
   struct udp_pcb *upcb;
   ip_addr_t addr;
   u16_t port;
@@ -102,7 +104,7 @@ struct tftp_state {
   u8_t retries;
   u8_t mode_write;
   u8_t tftp_mode;
-  bool wait_oack;
+  bool oack_received;
 };
 
 static struct tftp_state tftp_state;
@@ -126,11 +128,22 @@ clear_req(void)
 }
 
 static void
+release_wrq(void)
+{
+  if (tftp_state.pending_wrq) {
+    pbuf_free(tftp_state.pending_wrq);
+    tftp_state.pending_wrq = NULL;
+  }
+}
+
+static void
 close_handle(void)
 {
   clear_req();
+  release_wrq();
 
   tftp_state.port = 0;
+  tftp_state.oack_received = false;
   ip_addr_set_any(0, &tftp_state.addr);
   tftp_state.retries = 0;
 
@@ -168,7 +181,8 @@ send_request(const ip_addr_t *addr, u16_t port, u16_t opcode, const char* fname,
 {
   size_t fname_length = strlen(fname)+1;
   size_t mode_length = strlen(mode)+1;
-  size_t tsize_length = strlen("tsize")+3; /* "tsize\0\0\0" */
+  static const char tsize[] = "tsize\0" "0";
+  size_t tsize_length = sizeof(tsize);
   size_t blksize_length = 0;
   int blksize = tftp_state.blksize;
   struct pbuf* p;
@@ -184,6 +198,11 @@ send_request(const ip_addr_t *addr, u16_t port, u16_t opcode, const char* fname,
     }
   }
 
+  /* RFC 2347 caps the entire request, including options, at 512 bytes. */
+  if (fname_length + mode_length + blksize_length + tsize_length + 2 > 512) {
+    return ERR_VAL;
+  }
+
   p = init_packet(opcode, 0, fname_length + mode_length + blksize_length + tsize_length - 2);
   if (p == NULL) {
     return ERR_MEM;
@@ -192,11 +211,12 @@ send_request(const ip_addr_t *addr, u16_t port, u16_t opcode, const char* fname,
   payload = (char*) p->payload;
   MEMCPY(payload+2,              fname, fname_length);
   MEMCPY(payload+2+fname_length, mode,  mode_length);
-  sprintf(payload+2+fname_length+mode_length, "tsize%c%u%c", 0, 0, 0);
-  if (tftp_state.blksize)
-    sprintf(payload+2+fname_length+mode_length+tsize_length, "blksize%c%d", 0, tftp_state.blksize);
+  MEMCPY(payload+2+fname_length+mode_length, tsize, tsize_length);
+  if (tftp_state.blksize) {
+    snprintf(payload + 2 + fname_length + mode_length + tsize_length,
+             blksize_length, "blksize%c%d", 0, tftp_state.blksize);
+  }
 
-  tftp_state.wait_oack = true;
   ret = udp_sendto(tftp_state.upcb, p, addr, port);
   pbuf_free(p);
   return ret;
@@ -300,80 +320,104 @@ static u16_t payload_size(void)
   return TFTP_DEFAULT_BLOCK_SIZE;
 }
 
-/**
- * find_option() - check if OACK message contains option
- *
- * @p:		message buffer
- * @option:	option key
- * Return:	option value
- */
-static const char *
-find_option(struct pbuf *p, const char *option)
+/* Validate all option pairs before changing the transfer (RFC 2347-2349).
+ * An omitted block size means the standard 512, even if tsize was accepted. */
+static bool
+parse_options(const struct pbuf *p, u16_t requested, u16_t *blksize, u32_t *tsize)
 {
-	const char *pos = p->payload;
-	int rem = p->len;
+  const char *pos = (const char *)p->payload;
+  const char *end = pos + p->len;
+  bool have_size = false;
+  u16_t block = 0;
+  u32_t size = 0;
 
-	/*
-	 * According to RFC 2347 the OACK packet has the following format:
-	 *
-	 * +-------+---~~---+---+---~~---+---+---~~---+---+---~~---+---+
-	 * |  opc  |  opt1  | 0 | value1 | 0 |  optN  | 0 | valueN | 0 |
-	 * +-------+---~~---+---+---~~---+---+---~~---+---+---~~---+---+
-	 */
+  if (p->len != p->tot_len || p->len <= 2) {
+    return false;
+  }
+  pos += 2;
+  while (pos < end) {
+    const char *name = pos;
+    const char *nul = memchr(pos, 0, end - pos);
+    u32_t value = 0;
 
-	/* Skip opc */
-	pos += 2;
-	rem -= 2;
-	if (rem <= 0)
-		return NULL;
+    if (!nul || nul == name) {
+      return false;
+    }
+    pos = nul + 1;
+    if (pos == end || !*pos) {
+      return false;
+    }
+    while (pos < end && *pos) {
+      unsigned digit = *pos++ - '0';
+      if (digit > 9 || value > (LWIP_UINT32_MAX - digit) / 10) {
+        return false;
+      }
+      value = value * 10 + digit;
+    }
+    if (pos == end) {
+      return false;
+    }
+    pos++;
 
-	for (;;) {
-		int len;
-		int diff;
+    if (!lwip_stricmp(name, "blksize")) {
+      if (block || value < 8 || value > 65464 || value > requested) {
+        return false;
+      }
+      block = (u16_t)value;
+    } else if (!lwip_stricmp(name, "tsize")) {
+      if (have_size) {
+        return false;
+      }
+      have_size = true;
+      size = value;
+    } else {
+      return false;
+    }
+  }
 
-		len = strnlen(pos, rem) + 1;
-		if (rem < len)
-			break;
-		diff = strcmp(pos, option);
-		/* Skip option */
-		pos += len;
-		rem -= len;
-		len = strnlen(pos, rem) + 1;
-		if (rem < len)
-			break;
-		if (!diff)
-			return pos;
-		/* Skip value */
-		pos += len;
-		rem -= len;
-	}
+  *blksize = block;
+  *tsize = size;
+  return true;
+}
 
-	return NULL;
+/* The first valid reply selects the server's transfer ID, which can differ
+ * from the request port. Unrelated packets must not cancel request retries. */
+static void
+accept_reply(u16_t port)
+{
+  if (tftp_req.fname) {
+    tftp_state.port = port;
+    clear_req();
+  }
+  tftp_state.last_pkt = tftp_state.timer;
+  tftp_state.retries = 0;
 }
 
 static void
 tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
-  u16_t *sbuf = (u16_t *) p->payload;
+  u16_t sbuf[2];
   int opcode;
 
   LWIP_UNUSED_ARG(arg);
   LWIP_UNUSED_ARG(upcb);
 
+  if (!port || p->len < TFTP_HEADER_LENGTH) {
+    pbuf_free(p);
+    return;
+  }
+  MEMCPY(sbuf, p->payload, sizeof(sbuf));
+
   if (((tftp_state.port != 0) && (port != tftp_state.port)) ||
       (!ip_addr_isany_val(tftp_state.addr) && !ip_addr_eq(&tftp_state.addr, addr))) {
-    send_error(addr, port, TFTP_ERROR_ACCESS_VIOLATION, "Only one connection at a time is supported");
+    if (sbuf[0] != PP_HTONS(TFTP_ERROR)) {
+      send_error(addr, port, TFTP_ERROR_UNKNOWN_TRFR_ID, "Unknown transfer ID");
+    }
     pbuf_free(p);
     return;
   }
 
   opcode = sbuf[0];
-
-  tftp_state.last_pkt = tftp_state.timer;
-  tftp_state.retries = 0;
-
-  if (tftp_req.fname)
-    clear_req();
 
   switch (opcode) {
     case PP_HTONS(TFTP_RRQ): /* fall through */
@@ -384,7 +428,18 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
       u16_t filename_end_offset;
       u16_t mode_end_offset;
 
+      if (p->tot_len > 512) {
+        send_error(addr, port, TFTP_ERROR_ILLEGAL_OPERATION, "Request too long");
+        break;
+      }
       if (tftp_state.handle != NULL) {
+        /* A lost ACK0 can cause an exact repeat from the same peer. */
+        struct pbuf *wrq = tftp_state.pending_wrq;
+        if (wrq && wrq->tot_len == p->tot_len &&
+            pbuf_memcmp(p, 0, wrq->payload, wrq->len) == 0) {
+          send_ack(addr, port, 0);
+          break;
+        }
         send_error(addr, port, TFTP_ERROR_ACCESS_VIOLATION, "Only one connection at a time is supported");
         break;
       }
@@ -396,7 +451,7 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
 
       /* find \0 in pbuf -> end of filename string */
       filename_end_offset = pbuf_memfind(p, &tftp_null, sizeof(tftp_null), 2);
-      if ((u16_t)(filename_end_offset - 1) > sizeof(filename)) {
+      if (filename_end_offset <= 2 || filename_end_offset - 1U > sizeof(filename)) {
         send_error(addr, port, TFTP_ERROR_ACCESS_VIOLATION, "Filename too long/not NULL terminated");
         break;
       }
@@ -404,7 +459,8 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
 
       /* find \0 in pbuf -> end of mode string */
       mode_end_offset = pbuf_memfind(p, &tftp_null, sizeof(tftp_null), filename_end_offset + 1);
-      if ((u16_t)(mode_end_offset - filename_end_offset) > sizeof(mode)) {
+      if (mode_end_offset <= filename_end_offset + 1U ||
+          (u16_t)(mode_end_offset - filename_end_offset) > sizeof(mode)) {
         send_error(addr, port, TFTP_ERROR_ACCESS_VIOLATION, "Mode too long/not NULL terminated");
         break;
       }
@@ -428,9 +484,14 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
 
       ip_addr_copy(tftp_state.addr, *addr);
       tftp_state.port = port;
+      tftp_state.last_pkt = tftp_state.timer;
+      tftp_state.retries = 0;
+      tftp_state.blksize = 0;
+      tftp_state.tsize = 0;
 
       if (opcode == PP_HTONS(TFTP_WRQ)) {
         tftp_state.mode_write = 1;
+        tftp_state.pending_wrq = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
         send_ack(addr, port, 0);
       } else {
         tftp_state.mode_write = 0;
@@ -455,42 +516,38 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
       }
 
       blknum = lwip_ntohs(sbuf[1]);
-      if (tftp_state.wait_oack) {
-        /*
-         * Data received while we are expecting an OACK for our tsize option.
-         * This means the server doesn't support it, let's switch back to the
-         * default block size.
-         */
-        tftp_state.tsize = 0;
-        tftp_state.wait_oack = false;
-
-        if (tftp_state.blksize) {
-          /*
-           * Data received while we are expecting an OACK for our blksize option.
-           * This means the server doesn't support it, let's switch back to the
-           * default block size.
-           */
-          tftp_state.blksize = 0;
-          tftp_state.wait_oack = false;
-        }
+      if (p->tot_len - TFTP_HEADER_LENGTH >
+          (tftp_req.fname ? TFTP_DEFAULT_BLOCK_SIZE : payload_size())) {
+        send_error(addr, port, TFTP_ERROR_ILLEGAL_OPERATION, "Oversized data block");
+        break;
       }
       if (blknum == tftp_state.blknum) {
-        pbuf_remove_header(p, TFTP_HEADER_LENGTH);
+        if (pbuf_remove_header(p, TFTP_HEADER_LENGTH)) {
+          break;
+        }
+        if (tftp_req.fname) {
+          /* A direct DATA reply declines all requested options. */
+          tftp_state.tsize = 0;
+          tftp_state.blksize = 0;
+        }
+        accept_reply(port);
+        release_wrq();
+        tftp_state.oack_received = false;
 
         ret = tftp_state.ctx->write(tftp_state.handle, p);
         if (ret < 0) {
           send_error(addr, port, TFTP_ERROR_ACCESS_VIOLATION, "error writing file");
           close_handle();
-        } else {
-          send_ack(addr, port, blknum);
+          break;
         }
+        send_ack(addr, port, blknum);
 
         if (p->tot_len < payload_size()) {
           close_handle();
         } else {
           tftp_state.blknum++;
         }
-      } else if ((u16_t)(blknum + 1) == tftp_state.blknum) {
+      } else if (!tftp_req.fname && (u16_t)(blknum + 1) == tftp_state.blknum) {
         /* retransmit of previous block, ack again (casting to u16_t to care for overflow) */
         send_ack(addr, port, blknum);
       } else {
@@ -514,11 +571,12 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
       }
 
       blknum = lwip_ntohs(sbuf[1]);
-      if (blknum != tftp_state.blknum) {
+      if (p->tot_len != TFTP_HEADER_LENGTH || blknum != tftp_state.blknum) {
         send_error(addr, port, TFTP_ERROR_UNKNOWN_TRFR_ID, "Wrong block number");
         break;
       }
 
+      accept_reply(port);
       lastpkt = 0;
 
       if (tftp_state.last_data != NULL) {
@@ -537,36 +595,28 @@ tftp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p, const ip_addr_t *addr
     case PP_HTONS(TFTP_ERROR):
       if (tftp_state.handle != NULL) {
         pbuf_remove_header(p, TFTP_HEADER_LENGTH);
-        tftp_state.ctx->error(tftp_state.handle, sbuf[1], (const char*)p->payload, p->len);
+        tftp_state.ctx->error(tftp_state.handle, lwip_ntohs(sbuf[1]), (const char*)p->payload, p->len);
         close_handle();
       }
       break;
     case PP_HTONS(TFTP_OACK): {
-      const char *blksizeoptval = find_option(p, "blksize");
-      const char *tsizeoptval = find_option(p, "tsize");
-      u16_t srv_blksize = 0;
-      u32_t srv_tsize = 0;
-      tftp_state.wait_oack = false;
-      if (blksizeoptval) {
-	if (!tftp_state.blksize) {
-	  /* We did not request this option */
-          send_error(addr, port, TFTP_ERROR_ILLEGAL_OPERATION, "blksize unexpected");
-	}
-	srv_blksize = atoi(blksizeoptval);
-	if (srv_blksize <= 0 || srv_blksize > tftp_state.blksize) {
-	  send_error(addr, port, TFTP_ERROR_ILLEGAL_OPERATION, "Invalid blksize");
-	}
-	LWIP_DEBUGF(TFTP_DEBUG | LWIP_DBG_STATE, ("tftp: accepting blksize=%d\n", srv_blksize));
-	tftp_state.blksize = srv_blksize;
+      u16_t block;
+      u32_t size;
+
+      if (!tftp_state.handle || !tftp_state.mode_write ||
+          (!tftp_req.fname && !tftp_state.oack_received)) {
+        break;
       }
-      if (tsizeoptval) {
-	srv_tsize = atoi(tsizeoptval);
-	if (srv_tsize <= 0) {
-	  srv_tsize = 0; /* tsize is optional */
-	}
-	LWIP_DEBUGF(TFTP_DEBUG | LWIP_DBG_STATE, ("tftp: accepting tsize=%d\n", srv_tsize));
-	tftp_state.tsize = srv_tsize;
+      if (!parse_options(p, tftp_state.blksize, &block, &size) ||
+          (tftp_state.oack_received &&
+           (block != tftp_state.blksize || size != tftp_state.tsize))) {
+        send_error(addr, port, TFTP_ERROR_OPTION, "Invalid options");
+        break;
       }
+      accept_reply(port);
+      tftp_state.oack_received = true;
+      tftp_state.blksize = block;
+      tftp_state.tsize = size;
       send_ack(addr, port, 0);
       break;
     }
@@ -598,6 +648,7 @@ tftp_tmr(void *arg)
       tftp_state.retries++;
     } else {
       LWIP_DEBUGF(TFTP_DEBUG | LWIP_DBG_STATE, ("tftp: timeout\n"));
+      tftp_state.ctx->error(tftp_state.handle, -1, "Transfer timeout", strlen("Transfer timeout"));
       close_handle();
     }
   }
@@ -698,8 +749,7 @@ tftp_client_get_tsize(void)
 void
 tftp_client_set_blksize(u16_t blksize)
 {
-  if (blksize != TFTP_DEFAULT_BLOCK_SIZE)
-    tftp_state.blksize = blksize;
+  tftp_state.blksize = blksize == TFTP_DEFAULT_BLOCK_SIZE ? 0 : blksize;
 }
 
 /** @ingroup tftp
@@ -731,6 +781,8 @@ mode_to_string(enum tftp_transfer_mode mode)
 err_t
 start_send_requests(const ip_addr_t *addr, u16_t port, u16_t opcode, const char* fname, enum tftp_transfer_mode mode)
 {
+  ip_addr_copy(tftp_state.addr, *addr);
+  tftp_state.tsize = 0;
   tftp_req.addr = *addr;
   tftp_req.port = port;
   tftp_req.opcode = opcode;
@@ -763,7 +815,7 @@ tftp_put(void* handle, const ip_addr_t *addr, u16_t port, const char* fname, enu
   LWIP_ERROR("tftp_put: invalid mode", mode <= TFTP_MODE_BINARY, return ERR_VAL);
 
   tftp_state.handle = handle;
-  tftp_state.blknum = 1;
+  tftp_state.blknum = 0; /* A write request is acknowledged with block zero. */
   tftp_state.mode_write = 0; /* We want to send data */
   return start_send_requests(addr, port, TFTP_WRQ, fname, mode);
 }

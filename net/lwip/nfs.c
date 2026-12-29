@@ -165,6 +165,8 @@ static int nfs_loop(struct udevice *udev, ulong addr, char *fname,
 	} while (true);
 	debug("%s: Loop exit at %lu\n", __func__, get_timer(0));
 
+	udp_remove(sess_ctx.pcb);
+	sess_ctx.pcb = NULL;
 	net_lwip_remove_netif(netif);
 
 	if (net_state == NETLOOP_SUCCESS) {
@@ -189,20 +191,18 @@ int do_nfs(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 	int ret = CMD_RET_SUCCESS;
 	bool started = false;
 	char *arg = NULL;
-	char *words[2] = { };
+	const char *spec = NULL;
 	char *fname = NULL;
 	char *server_ip = NULL;
 	char *end;
 	ip_addr_t srvip;
 	ulong laddr;
 	ulong addr;
-	int i;
 
 	laddr = env_get_ulong("loadaddr", 16, image_load_addr);
 
 	switch (argc) {
 	case 1:
-		fname = env_get("bootfile");
 		break;
 	case 2:
 		/*
@@ -214,40 +214,34 @@ int do_nfs(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		addr = hextoul(argv[1], &end);
 		if (end == (argv[1] + strlen(argv[1]))) {
 			laddr = addr;
-			fname = env_get("bootfile");
 		} else {
-			arg = strdup(argv[1]);
+			spec = argv[1];
 		}
 		break;
 	case 3:
-		laddr = hextoul(argv[1], NULL);
-		arg = strdup(argv[2]);
+		laddr = hextoul(argv[1], &end);
+		if (end == argv[1] || *end)
+			return CMD_RET_USAGE;
+		spec = argv[2];
 		break;
 	default:
 		ret = CMD_RET_USAGE;
 		goto out;
 	}
 
-	if (!arg)
-		arg = net_boot_file_name;
-
-	if (*arg) {
-		/* Parse [ip:]fname */
-		i = 0;
-		while ((*(words + i) = strsep(&arg, ":")))
-			i++;
-
-		switch (i) {
-		case 2:
-			server_ip = words[0];
-			fname = words[1];
-			break;
-		case 1:
-			fname = words[0];
-			break;
-		default:
-			break;
+	if (!spec && *net_boot_file_name)
+		spec = net_boot_file_name;
+	if (spec) {
+		arg = strdup(spec);
+		if (!arg)
+			return CMD_RET_FAILURE;
+		if (net_lwip_parse_bootfile(arg, &server_ip, NULL, &fname)) {
+			ret = CMD_RET_USAGE;
+			goto out;
 		}
+	} else {
+		/* Treat the DHCP bootfile as a literal filename. */
+		fname = env_get("bootfile");
 	}
 
 	if (!server_ip)
@@ -266,7 +260,7 @@ int do_nfs(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		goto out;
 	}
 
-	if (!fname) {
+	if (!fname || !*fname) {
 		log_err("error: no file name\n");
 		ret = CMD_RET_FAILURE;
 		goto out;
@@ -289,7 +283,6 @@ int do_nfs(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 out:
 	if (started)
 		net_lwip_eth_stop();
-	if (arg != net_boot_file_name)
-		free(arg);
+	free(arg);
 	return ret;
 }

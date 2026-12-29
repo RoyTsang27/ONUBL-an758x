@@ -959,3 +959,28 @@ int main(void)
 compile_run(btrfs_fixture + function(strings, 'strlcpy') + function(strings, 'strlcat') +
             function(btrfs, 'get_path_in_subvol') + function(btrfs, 'list_one_subvol') +
             btrfs_cases, 'btrfs')
+
+# Use the actual lwIP TFTP and pbuf implementations, with in-memory UDP I/O.
+lwip = repo / 'lib/lwip/lwip/src'
+adapter = (repo / 'net/lwip/tftp.c').read_text()
+network = (repo / 'net/lwip/net-lwip.c').read_text()
+with tempfile.TemporaryDirectory() as directory:
+    host = Path(directory)
+    (host / 'arch').mkdir()
+    (host / 'arch/cc.h').write_text('#include <stdbool.h>\n#include <stdlib.h>\n')
+    (host / 'lwipopts.h').write_text('''#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+#define LWIP_TCP 0
+#define MEM_LIBC_MALLOC 1
+#define MEM_ALIGNMENT 8
+#define LWIP_STATS 0
+#define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS 1
+''')
+    (host / 'adapter.h').write_text(
+        function(network, 'net_lwip_parse_bootfile') + '\n' +
+        adapter[adapter.index('enum done_state'):adapter.index('static void no_response')])
+    compile_run((repo / 'test/airoha/tftp_security.c').read_text(), 'lwip_tftp',
+                ['-I' + directory, '-I' + str(lwip / 'include'), '-I' + str(lwip),
+                 *(str(lwip / 'core' / name) for name in ('pbuf.c', 'mem.c', 'def.c'))])

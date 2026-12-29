@@ -80,13 +80,13 @@ static int store_block(struct tftp_ctx *ctx, void *src, u16_t len)
 	ulong pos;
 	void *ptr;
 
-	if (CONFIG_IS_ENABLED(LMB)) {
-		if (store_addr + len < store_addr ||
-		    lmb_read_check(store_addr, len)) {
-			puts("\nTFTP error: ");
-			puts("trying to overwrite reserved memory...\n");
-			return -1;
-		}
+	/* An exact multiple of the block size ends with an empty DATA packet. */
+	if (!len)
+		return 0;
+	if (store_addr + len < store_addr ||
+	    (CONFIG_IS_ENABLED(LMB) && lmb_read_check(store_addr, len))) {
+		puts("\nTFTP error: trying to overwrite reserved memory...\n");
+		return -1;
 	}
 
 	ptr = map_sysmem(store_addr, len);
@@ -120,7 +120,8 @@ static void *tftp_open(const char *fname, const char *mode, u8_t is_write)
 {
 	struct tftp_ctx *ctx = tftpsrv_active_ctx;
 
-	if (!IS_ENABLED(CONFIG_CMD_TFTPSRV) || !ctx || !is_write)
+	if (!IS_ENABLED(CONFIG_CMD_TFTPSRV) || !ctx || !is_write ||
+	    ctx->wrq_accepted || ctx->done != NOT_DONE)
 		return NULL;
 
 	ctx->wrq_accepted = true;
@@ -146,9 +147,13 @@ static void tftp_close(void *handle)
 		/* Closing after an error or Ctrl-C */
 		return;
 	}
-	ctx->done = SUCCESS;
-
 	tftp_tsize = ctx->is_server ? 0 : tftp_client_get_tsize();
+	if (tftp_tsize && ctx->size != tftp_tsize) {
+		log_err("Incomplete TFTP transfer\n");
+		ctx->done = FAILURE;
+		return;
+	}
+	ctx->done = SUCCESS;
 	if (tftp_tsize) {
 		/* Print hash marks for the last packet received */
 		while (ctx->hash_count < 49) {
@@ -169,6 +174,7 @@ static void tftp_close(void *handle)
 
 	if (env_set_hex("filesize", ctx->size)) {
 		log_err("filesize not updated\n");
+		ctx->done = FAILURE;
 		return;
 	}
 }
@@ -181,7 +187,14 @@ static int tftp_read(void *handle, void *buf, int bytes)
 static int tftp_write(void *handle, struct pbuf *p)
 {
 	struct tftp_ctx *ctx = handle;
+	ulong expected = ctx->is_server ? 0 : tftp_client_get_tsize();
 	struct pbuf *q;
+
+	if (ctx->done != NOT_DONE ||
+	    (expected && (ctx->size > expected || p->tot_len > expected - ctx->size))) {
+		ctx->done = FAILURE;
+		return -1;
+	}
 
 	for (q = p; q; q = q->next) {
 		if (store_block(ctx, q->payload, q->len) < 0) {
@@ -229,7 +242,7 @@ static void no_response(void *arg)
 static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 		     ip_addr_t srvip, uint16_t srvport)
 {
-	int blksize = CONFIG_TFTP_BLOCKSIZE;
+	ulong blksize = CONFIG_TFTP_BLOCKSIZE;
 	struct netif *netif;
 	struct tftp_ctx ctx;
 	const char *ep;
@@ -240,6 +253,12 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 
 	if (!srvport)
 		srvport = TFTP_PORT;
+
+	ep = env_get("tftpblocksize");
+	if (ep && (strlen(ep) > 5 || strict_strtoul(ep, 10, &blksize)))
+		return -1;
+	if (blksize && (blksize < 8 || blksize > 65464))
+		return -1;
 
 	netif = net_lwip_new_netif(udev);
 	if (!netif)
@@ -262,12 +281,12 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 	printf("Loading: ");
 
 	err = tftp_init_client(&tftp_context);
-	if (!(err == ERR_OK || err == ERR_USE))
+	if (err != ERR_OK) {
 		log_err("tftp_init_client err: %d\n", err);
+		net_lwip_remove_netif(netif);
+		return -1;
+	}
 
-	ep = env_get("tftpblocksize");
-	if (ep)
-		blksize = simple_strtol(ep, NULL, 10);
 	tftp_client_set_blksize(blksize);
 
 	ctx.start_time = get_timer(0);
@@ -275,6 +294,8 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 	/* might return different errors, like routing problems */
 	if (err != ERR_OK) {
 		printf("tftp_get() error %d\n", err);
+		ctx.done = FAILURE;
+		tftp_cleanup();
 		net_lwip_remove_netif(netif);
 		return -1;
 	}
@@ -441,22 +462,19 @@ int do_tftpb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 	int ret = CMD_RET_SUCCESS;
 	bool started = false;
 	char *arg = NULL;
-	char *words[3] = { };
+	const char *spec = NULL;
 	char *fname = NULL;
 	char *server_ip = NULL;
-	char *server_port = NULL;
 	char *end;
 	ip_addr_t srvip;
 	u16 port = TFTP_PORT;
 	ulong laddr;
 	ulong addr;
-	int i;
 
 	laddr = env_get_ulong("loadaddr", 16, image_load_addr);
 
 	switch (argc) {
 	case 1:
-		fname = env_get("bootfile");
 		break;
 	case 2:
 		/*
@@ -468,45 +486,34 @@ int do_tftpb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		addr = hextoul(argv[1], &end);
 		if (end == (argv[1] + strlen(argv[1]))) {
 			laddr = addr;
-			fname = env_get("bootfile");
 		} else {
-			arg = strdup(argv[1]);
+			spec = argv[1];
 		}
 		break;
 	case 3:
-		laddr = hextoul(argv[1], NULL);
-		arg = strdup(argv[2]);
+		laddr = hextoul(argv[1], &end);
+		if (end == argv[1] || *end)
+			return CMD_RET_USAGE;
+		spec = argv[2];
 		break;
 	default:
 		ret = CMD_RET_USAGE;
 		goto out;
 	}
 
-	if (!arg)
-		arg = net_boot_file_name;
-
-	if (*arg) {
-		/* Parse [ip:[port:]]fname */
-		i = 0;
-		while ((*(words + i) = strsep(&arg, ":")))
-			i++;
-
-		switch (i) {
-		case 3:
-			server_ip = words[0];
-			server_port = words[1];
-			fname = words[2];
-			break;
-		case 2:
-			server_ip = words[0];
-			fname = words[1];
-			break;
-		case 1:
-			fname = words[0];
-			break;
-		default:
-			break;
+	if (!spec && *net_boot_file_name)
+		spec = net_boot_file_name;
+	if (spec) {
+		arg = strdup(spec);
+		if (!arg)
+			return CMD_RET_FAILURE;
+		if (net_lwip_parse_bootfile(arg, &server_ip, &port, &fname)) {
+			ret = CMD_RET_USAGE;
+			goto out;
 		}
+	} else {
+		/* Treat the DHCP bootfile as a literal filename. */
+		fname = env_get("bootfile");
 	}
 
 	if (!server_ip)
@@ -519,16 +526,13 @@ int do_tftpb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		goto out;
 	}
 
-	if (server_port)
-		port = dectoul(server_port, NULL);
-
 	if (!ipaddr_aton(server_ip, &srvip)) {
 		log_err("error: ipaddr_aton\n");
 		ret = CMD_RET_FAILURE;
 		goto out;
 	}
 
-	if (!fname) {
+	if (!fname || !*fname) {
 		log_err("error: no file name\n");
 		ret = CMD_RET_FAILURE;
 		goto out;
@@ -553,7 +557,6 @@ int do_tftpb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 out:
 	if (started)
 		net_lwip_eth_stop();
-	if (arg != net_boot_file_name)
-		free(arg);
+	free(arg);
 	return ret;
 }
