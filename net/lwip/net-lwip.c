@@ -193,8 +193,10 @@ int net_lwip_dns_init(void)
 #endif
 }
 
-/* Initialize the network stack and start the selected Ethernet device. */
-static int net_lwip_eth_start_selected(bool recovery)
+/*
+ * Initialize the network stack if needed and start the current device if valid
+ */
+int net_lwip_eth_start(void)
 {
 	int ret;
 
@@ -204,17 +206,6 @@ static int net_lwip_eth_start_selected(bool recovery)
 	net_init();
 	eth_halt();
 	eth_set_current();
-	if (recovery && IS_ENABLED(CONFIG_OF_CONTROL)) {
-		const char *rotate = env_get("ethrotate");
-		ofnode node = ofnode_get_chosen_node("u-boot,recovery-ethernet");
-		struct udevice *dev;
-
-		/* An explicit console selection takes precedence over the DT. */
-		if ((!rotate || strcmp(rotate, "no")) && !env_get("ethprime") &&
-		    ofnode_valid(node) &&
-		    !uclass_get_device_by_ofnode(UCLASS_ETH, node, &dev))
-			eth_set_dev(dev);
-	}
 	ret = eth_init();
 	if (ret < 0) {
 		net_lwip_eth_started--;
@@ -223,16 +214,6 @@ static int net_lwip_eth_start_selected(bool recovery)
 	}
 
 	return 0;
-}
-
-int net_lwip_eth_start(void)
-{
-	return net_lwip_eth_start_selected(false);
-}
-
-int net_lwip_eth_start_for_recovery(void)
-{
-	return net_lwip_eth_start_selected(true);
 }
 
 void net_lwip_eth_stop(void)

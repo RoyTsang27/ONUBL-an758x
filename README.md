@@ -109,14 +109,12 @@ Subsequent upgrades use **Install system / 刷写系统** directly.
 
 后续升级直接使用 **刷写系统**。
 
-On the XG-040G-MF, connect the cable before starting Web Recovery. It tries
-LAN1 (2.5 GbE) first and falls back to the 1 GbE switch if LAN1 cannot start.
-Use the preloader and FIP from the same build so BL23 has room to decompress
-U-Boot. [XG-040G-MF build and validation](docs/XG-040G-MF.md)
+**XG-040G-MF** uses the original 1 GbE switch for U-Boot recovery.
+Use LAN2–LAN4. Avoid the December 21 LAN1 test images following a reported
+boot failure. [XG-040G-MF compatibility and recovery notes](docs/XG-040G-MF.md)
 
-XG-040G-MF 进入网页恢复前请先接好网线。恢复模式优先使用 LAN1（2.5 GbE），若
-LAN1 无法启动则回退到千兆交换机端口。请配套使用同一次构建的 preloader 和 FIP，
-以确保 BL23 有足够的空间解压 U-Boot。
+**XG-040G-MF** 已恢复原有的千兆交换机启动配置。请使用 LAN2–LAN4 进行
+U-Boot 网页恢复。已有设备报告无法启动，请勿使用 12 月 21 日的 LAN1 测试镜像。
 
 ## TF-A sources / TF-A 来源
 

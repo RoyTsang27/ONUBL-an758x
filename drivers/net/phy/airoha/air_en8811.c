@@ -23,7 +23,6 @@
 #include <linux/compat.h>
 #include <dm/device_compat.h>
 #include <u-boot/crc.h>
-#include <u-boot/zlib.h>
 #include <linux/phy/phy-common-props.h>
 
 #include "air_phy_lib.h"
@@ -525,38 +524,17 @@ static int en8811h_read_fw(void **fw, size_t *fwsize, struct en8811h_priv *priv)
 static int en8811h_load_firmware(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
-	ofnode node = phy_get_ofnode(phydev);
-	const void *fw_data = NULL;
 	size_t fw_size;
 	void *buffer;
-	int fw_len, ret;
+	int ret;
 
 	priv->script_name = SCRIPT_NAME(en8811h);
 	priv->mem_size = EN8811H_MD32_DM_SIZE + EN8811H_MD32_DSP_SIZE;
 
-	if (IS_ENABLED(CONFIG_ZLIB_UNCOMPRESS) && ofnode_valid(node))
-		fw_data = ofnode_read_prop(node, "u-boot,firmware-zlib", &fw_len);
-
-	if (fw_data) {
-		unsigned long len = priv->mem_size;
-
-		buffer = malloc(priv->mem_size);
-		if (!buffer)
-			return -ENOMEM;
-
-		ret = uncompress(buffer, &len, fw_data, fw_len);
-		if (ret != Z_OK) {
-			ret = -EINVAL;
-			goto en8811h_load_firmware_out;
-		}
-
-		fw_size = len;
-	} else {
-		ret = en8811h_read_fw(&buffer, &fw_size, priv);
-		if (ret < 0) {
-			dev_err(phydev->dev, "Failed to get firmware data\n");
-			return -EINVAL;
-		}
+	ret = en8811h_read_fw(&buffer, &fw_size, priv);
+	if (ret < 0) {
+		dev_err(phydev->dev, "Failed to get firmware data\n");
+		return -EINVAL;
 	}
 
 	if (fw_size != EN8811H_MD32_DM_SIZE + EN8811H_MD32_DSP_SIZE) {
@@ -1209,9 +1187,6 @@ static int en8811h_parse_status(struct phy_device *phydev)
 	case AIR_AUX_CTRL_STATUS_SPEED_100:
 		phydev->speed = SPEED_100;
 		break;
-	case AIR_AUX_CTRL_STATUS_SPEED_10:
-		phydev->speed = SPEED_10;
-		break;
 	default:
 		dev_err(phydev->dev,
 			"Auto-neg error, defaulting to 2500M/FD\n");
@@ -1228,7 +1203,7 @@ static int en8811h_startup(struct phy_device *phydev)
 	int ret = 0;
 
 	ret = genphy_update_link(phydev);
-	if (ret || !phydev->link)
+	if (ret)
 		return ret;
 
 	if (phy_id == EN8811H_PHY_ID)
@@ -1242,14 +1217,16 @@ static int en8811h_startup(struct phy_device *phydev)
 static int en8811h_probe(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv;
+	int phy_id;
 
 	priv = malloc(sizeof(*priv));
 	if (!priv)
 		return -ENOMEM;
 	memset(priv, 0, sizeof(*priv));
 
-	debug("%s driver bound to PHY ID 0x%x\n", phydev->drv->name,
-	      phydev->phy_id);
+	debug("%s driver is probed.\n", phydev->drv->name);
+	get_phy_id(phydev->bus, phydev->addr, MDIO_DEVAD_NONE, &phy_id);
+	debug("phy id is 0x%x.\n", phy_id);
 
 	priv->led[0].rules = AIR_DEFAULT_TRIGGER_LED0;
 	priv->led[1].rules = AIR_DEFAULT_TRIGGER_LED1;

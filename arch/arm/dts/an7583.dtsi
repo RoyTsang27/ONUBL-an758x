@@ -205,9 +205,6 @@
 				      "hsi0-mac", "hsi1-mac",
 				      "xfp-mac";
 
-			#address-cells = <1>;
-			#size-cells = <0>;
-
 			gdm1: ethernet@1 {
 				compatible = "airoha,eth-mac";
 				reg = <1>;
@@ -256,8 +253,6 @@
 		system-controller@1fb00000 {
 			compatible = "syscon", "simple-mfd";
 			reg = <0x0 0x1fb00000 0x0 0x970>;
-			#address-cells = <1>;
-			#size-cells = <0>;
 
 			scuclk: scuclk {
 				compatible = "airoha,an7583-scu";

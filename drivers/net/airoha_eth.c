@@ -272,10 +272,6 @@
 #define QDMA_ETH_RXMSG_CRSN_MASK	GENMASK(20, 16)
 #define QDMA_ETH_RXMSG_PPE_ENTRY_MASK	GENMASK(15, 0)
 
-#define AN7583_SWITCH_SRC_PORT_FIRST	0x10
-#define AN7583_SWITCH_SRC_PORT_LAST	0x14
-#define AN7583_ETH_SERDES_SRC_PORT	0x16
-
 enum {
 	FE_PSE_PORT_CDM1,
 	FE_PSE_PORT_GDM1,
@@ -756,7 +752,8 @@ static int airoha_pcs_init(struct udevice *dev)
 	port->pcs_dev = pcs_dev;
 	port->mode = dev_read_phy_mode(dev);
 	managed = dev_read_string(dev, "managed");
-	port->neg_mode = managed && !strcmp(managed, "in-band-status");
+	port->neg_mode = !strncmp(managed, "in-band-status",
+				  sizeof("in-band-status"));
 
 	airoha_pcs_pre_config(pcs_dev, port->mode);
 
@@ -1075,8 +1072,6 @@ static int airoha_eth_port_probe(struct udevice *dev)
 			return ret;
 
 		port->phydev = dm_eth_phy_connect(dev);
-		if (!port->phydev && ofnode_valid(dev_get_phy_node(dev)))
-			return -ENODEV;
 #else
 		return -EINVAL;
 #endif
@@ -1102,6 +1097,15 @@ static int airoha_eth_init(struct udevice *dev)
 	struct airoha_queue *q;
 	int qid;
 
+	qid = 0;
+	q = &qdma->q_rx[qid];
+
+	airoha_qdma_init_rx_desc(q);
+
+	airoha_qdma_set(qdma, REG_QDMA_GLOBAL_CFG,
+			GLOBAL_CFG_TX_DMA_EN_MASK |
+			GLOBAL_CFG_RX_DMA_EN_MASK);
+
 #if defined(CONFIG_PCS_AIROHA)
 	if (port->id > 1) {
 		struct phy_device *phydev = port->phydev;
@@ -1116,8 +1120,6 @@ static int airoha_eth_init(struct udevice *dev)
 			ret = phy_startup(phydev);
 			if (ret)
 				return ret;
-			if (!phydev->link)
-				return -ENOLINK;
 
 			speed = phydev->speed;
 			duplex = phydev->duplex;
@@ -1142,22 +1144,10 @@ static int airoha_eth_init(struct udevice *dev)
 			}
 		}
 
-		/* A 2500BASE-X host link is fixed even if the copper PHY downshifts. */
-		if (port->mode == PHY_INTERFACE_MODE_2500BASEX) {
-			speed = SPEED_2500;
-			duplex = DUPLEX_FULL;
-		}
 		airoha_pcs_link_up(port->pcs_dev, port->neg_mode, port->mode,
 				   speed, duplex);
 	}
 #endif
-
-	qid = 0;
-	q = &qdma->q_rx[qid];
-	airoha_qdma_init_rx_desc(q);
-	airoha_qdma_set(qdma, REG_QDMA_GLOBAL_CFG,
-			GLOBAL_CFG_TX_DMA_EN_MASK |
-			GLOBAL_CFG_RX_DMA_EN_MASK);
 
 	return 0;
 }
@@ -1246,8 +1236,6 @@ static int airoha_eth_send(struct udevice *dev, void *packet, int length)
 	return 0;
 }
 
-static int arht_eth_free_pkt(struct udevice *dev, uchar *packet, int length);
-
 static int airoha_eth_recv(struct udevice *dev, int flags, uchar **packetp)
 {
 	struct airoha_gdm_port *port = dev_get_priv(dev);
@@ -1270,22 +1258,6 @@ static int airoha_eth_recv(struct udevice *dev, int flags, uchar **packetp)
 	length = FIELD_GET(QDMA_DESC_LEN_MASK, desc->ctrl);
 	dma_unmap_single(desc->addr, length,
 			 DMA_FROM_DEVICE);
-
-	if (qdma->eth->soc->version == 0x7583) {
-		u32 source = FIELD_GET(QDMA_ETH_RXMSG_SPORT_MASK,
-				       le32_to_cpu(desc->msg1));
-
-		/* AN7583 switch and SerDes ports share the receive ring. */
-		if (source >= AN7583_SWITCH_SRC_PORT_FIRST &&
-		    source <= AN7583_SWITCH_SRC_PORT_LAST)
-			source = FE_PSE_PORT_GDM1;
-		else if (source == AN7583_ETH_SERDES_SRC_PORT)
-			source = FE_PSE_PORT_GDM3;
-		if (source != airoha_get_fe_port(port)) {
-			arht_eth_free_pkt(dev, phys_to_virt(desc->addr), length);
-			return -EAGAIN;
-		}
-	}
 
 	*packetp = phys_to_virt(desc->addr);
 
@@ -1341,9 +1313,6 @@ static int arht_eth_write_hwaddr(struct udevice *dev)
 	struct airoha_qdma *qdma = port->qdma;
 	unsigned char *mac = pdata->enetaddr;
 	u32 macaddr_lsb, macaddr_msb;
-
-	if (port->id != 1)
-		return -ENOSYS;
 
 	macaddr_lsb = FIELD_PREP(SMACCR0_MAC2, mac[2]) |
 		      FIELD_PREP(SMACCR0_MAC3, mac[3]) |

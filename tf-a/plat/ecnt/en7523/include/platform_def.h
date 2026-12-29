@@ -216,17 +216,7 @@
 #else
 #define EN7523_IMAGE_BUF_OFFSET		(PLAT_ECNT_FIP_BASE + UL(0x80000))
 #endif
-#if defined(IMAGE_BL23) && defined(TCSUPPORT_CPU_AN7583) && \
-    defined(TCSUPPORT_OPENWRT) && !defined(TCSUPPORT_TPL_SUPPORT)
-/* BL23 keeps the compressed BL33 and the LZMA workspace in this buffer. */
-#define EN7523_IMAGE_BUF_SIZE		UL(0x80000)
-#if EN7523_IMAGE_BUF_OFFSET < (PLAT_ECNT_FIP_BASE + PLAT_ECNT_FIP_MAX_SIZE) || \
-    (EN7523_IMAGE_BUF_OFFSET + EN7523_IMAGE_BUF_SIZE) > BL33_BASE
-#error "AN7583 BL23 decompression buffer overlaps the FIP or BL33"
-#endif
-#else
 #define EN7523_IMAGE_BUF_SIZE		UL(0x58000)
-#endif
 #endif
 #endif
 

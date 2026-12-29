@@ -113,8 +113,6 @@ int main(void)
     char *duplicate[]={"httpd","safe","safe"},*dupdhcp[]={"httpd","dhcp","dhcp"};
     setup(false); CHECK(do_httpd(NULL,0,1,plain)==0); CHECK(httpd_privileged);
     setup(false); CHECK(do_httpd(NULL,0,2,dhcp)==0); CHECK(httpd_privileged);
-    CHECK(test_netif.ip.s_addr == inet_addr(CONFIG_HTTPD_SERVER_IP));
-    CHECK(test_netif.mask.s_addr == inet_addr(CONFIG_HTTPD_SERVER_NETMASK));
     setup(true); CHECK(do_httpd(NULL,0,2,safe)==0); CHECK(!httpd_privileged);
     setup(true); CHECK(do_httpd(NULL,0,3,both)==0); CHECK(!httpd_privileged);
     setup(true); CHECK(do_httpd(NULL,0,3,reverse)==0); CHECK(!httpd_privileged);
@@ -132,16 +130,6 @@ int main(void)
     network_fail=-EIO; CHECK(do_httpd(NULL,0,3,both)==CMD_RET_FAILURE);
     CHECK(!httpd_running); network_fail=0;
     CHECK(uboot_httpd_start(true)==0); CHECK(httpd_privileged);
-    prefer_lan1 = lan1_link = true;
-    CHECK(uboot_httpd_start(true) == 0 && dhcp_dev == &lan1_dev);
-    CHECK(test_netif.ip.s_addr == inet_addr(CONFIG_HTTPD_SERVER_IP));
-    lan1_link = false;
-    CHECK(uboot_httpd_start(true) == 0 && dhcp_dev == &eth_dev);
-    lan1_link = lock_switch = true;
-    CHECK(uboot_httpd_start(true) == 0 && dhcp_dev == &eth_dev);
-    lock_switch = false;
-    set_ethprime = true;
-    CHECK(uboot_httpd_start(true) == 0 && dhcp_dev == &eth_dev);
     printf("PASS: %d compiled C assertions (actual HTTP callbacks, parser, startup and command; hardware stubbed).\n",checks);
     return 0;
 }

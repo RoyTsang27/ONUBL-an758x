@@ -8,7 +8,6 @@ import lzma
 from pathlib import Path
 import struct
 import subprocess
-import zlib
 from uuid import UUID
 
 
@@ -23,8 +22,7 @@ NT_FW = UUID("d6d0eea7-fcea-d54b-9782-9934f234b6e4").bytes
 PRELOADER_LIMIT = 0x20000 - 0x800
 FIP_LIMIT = 0x7f800
 BL2_HEADER_OFFSET = 0x3c00
-BL23_WORKSPACE = 0x80000
-LEGACY_BL23_WORKSPACE = 0x58000
+BL23_WORKSPACE = 0x58000
 BL31_LIMIT = 0x42000
 BL33_LIMIT = 0x100000
 
@@ -100,24 +98,24 @@ def inspect_control_dtb(dtb):
         return subprocess.check_output(['fdtget', '-t', kind, str(dtb), node, name],
                                        text=True).strip()
 
-    lan1 = prop('/chosen', 'u-boot,recovery-ethernet')
-    phy = '/soc/system-controller@1fb00000/mdio-bus@c8/ethernet-phy@f'
+    partitions = '/soc/spi@1fa10000/nand@0/partitions/partition@'
     require(prop('/', 'model') == 'Nokia XG-040G-MF', 'Incorrect U-Boot device tree')
-    require(prop(lan1, 'reg', 'x') == '3' and prop(lan1, 'status') == 'okay'
-            and prop(lan1, 'phy-mode') == '2500base-x',
-            'LAN1 recovery is not enabled on GDM3 over 2500BASE-X')
-    require(prop(lan1, 'phy-handle', 'x') == prop(phy, 'phandle', 'x')
-            and prop(phy, 'compatible') == 'ethernet-phy-id03a2.a411'
-            and prop(phy, 'reg', 'x') == 'f', 'Incorrect LAN1 PHY binding')
-    require(prop(phy, 'reset-gpios', 'x').split()[1:] == ['22', '1'],
-            'Incorrect active-low PHY reset on GPIO 34')
-    firmware = bytes(int(byte, 16) for byte in prop(phy, 'u-boot,firmware-zlib', 'bx').split())
-    firmware_size = 144 * 1024
-    decoder = zlib.decompressobj()
-    image = decoder.decompress(firmware, firmware_size + 1)
-    require(len(image) == firmware_size and decoder.eof and not decoder.unused_data,
-            'Incorrect EN8811H firmware size in U-Boot control device tree')
-    print('XG-040G-MF device tree: GDM3 recovery, EN8811H reset and MD32 firmware verified')
+    require(prop(partitions + '0', 'label') == 'bl2' and
+            prop(partitions + '0', 'reg', 'x') == '0 20000' and
+            prop(partitions + '20000', 'label') == 'ubi' and
+            prop(partitions + '20000', 'reg', 'x') == '20000 ffe0000',
+            'Unexpected MF boot partition layout')
+    for name in ('ri', 'bosa'):
+        node = '/recovery-layout/' + name
+        require(prop(node, 'volume-name') == name and prop(node, 'volume-size', 'x') == '40000',
+                f'Incorrect MF recovery volume: {name}')
+    eth = '/soc/ethernet@1fb50000/ethernet@'
+    require(prop(eth + '1', 'status') == 'okay' and prop(eth + '1', 'phy-mode') == 'internal'
+            and all(prop(eth + port, 'status') == 'disabled' for port in ('2', '3')),
+            'MF requires the original switch-only GDM1 path')
+    require(b'u-boot,recovery-ethernet' not in dtb.read_bytes() and
+            b'u-boot,firmware-zlib' not in dtb.read_bytes(), 'Unexpected LAN1 override')
+    print('XG-040G-MF device tree: BL2/UBI layout and recovery volumes verified')
 
 
 def main():
@@ -125,17 +123,15 @@ def main():
     parser.add_argument("preloader", type=Path)
     parser.add_argument("fip", type=Path)
     parser.add_argument("--dtb", type=Path, help="validate the built U-Boot control device tree")
-    parser.add_argument("--legacy", action="store_true", help="check the original BL23 workspace")
     args = parser.parse_args()
-    workspace = LEGACY_BL23_WORKSPACE if args.legacy else BL23_WORKSPACE
     try:
         inspect_preloader(args.preloader)
         components = read_fip(args.fip, FIP_LIMIT, (SOC_FW, NT_FW))
-        inspect_lzma(components[SOC_FW][1], "BL31", BL31_LIMIT, workspace)
-        inspect_lzma(components[NT_FW][1], "BL33", BL33_LIMIT, workspace)
+        inspect_lzma(components[SOC_FW][1], "BL31", BL31_LIMIT, BL23_WORKSPACE)
+        inspect_lzma(components[NT_FW][1], "BL33", BL33_LIMIT, BL23_WORKSPACE)
         if args.dtb:
             inspect_control_dtb(args.dtb)
-    except (OSError, ValueError, lzma.LZMAError, zlib.error, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, lzma.LZMAError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"FAIL: {error}\n")
     print(f"{args.fip.name}: valid BL31 and BL33, {args.fip.stat().st_size}/{FIP_LIMIT} bytes")
 

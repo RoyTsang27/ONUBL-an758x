@@ -10,10 +10,6 @@
 	model = "Nokia XG-040G-MF";
 	compatible = "nokia,xg-040g-mf-ubi", "airoha,an7583";
 
-	aliases {
-		serial0 = &uart1;
-	};
-
 	chosen {
 		bootargs = "console=ttyS0,115200 earlycon";
 		stdout-path = "serial0:115200n8";
@@ -96,43 +92,6 @@
 	status = "okay";
 };
 
-&an7583_pinctrl {
-	mdio0_pins: mdio0-pins {
-		mux {
-			function = "mdio";
-			groups = "mdio";
-		};
-
-		conf {
-			pins = "mdio_0";
-			output-high;
-		};
-	};
-};
-
-&mdio_0 {
-	#address-cells = <1>;
-	#size-cells = <0>;
-	pinctrl-names = "default";
-	pinctrl-0 = <&mdio0_pins>;
-
-	en8811: ethernet-phy@f {
-		compatible = "ethernet-phy-id03a2.a411";
-		reg = <0xf>;
-		reset-gpios = <&an7583_pinctrl 34 GPIO_ACTIVE_LOW>;
-		reset-assert-us = <10000>;
-		reset-deassert-us = <20000>;
-
-		u-boot,firmware-zlib = /incbin/("firmware/airoha/en8811h-md32.zlib");
-	};
-};
-
 &gdm1 {
-	status = "okay";
-};
-
-&gdm3 {
-	phy-mode = "2500base-x";
-	phy-handle = <&en8811>;
 	status = "okay";
 };
