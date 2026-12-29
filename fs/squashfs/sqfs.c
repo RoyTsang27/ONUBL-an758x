@@ -64,21 +64,19 @@ static int sqfs_read_sblk(struct squashfs_super_block **sblk)
 
 static int sqfs_count_tokens(const char *filename)
 {
-	int token_count = 1, l;
+	int token_count = 0;
+	const char *p;
 
-	for (l = 1; l < strlen(filename); l++) {
-		if (filename[l] == '/')
+	if (!*filename)
+		return -EINVAL;
+
+	/* Match strtok() below, including runs of separators. */
+	for (p = filename; *p; p++) {
+		if (*p != '/' && (p == filename || p[-1] == '/'))
 			token_count++;
 	}
 
-	/* Ignore trailing '/' in path */
-	if (filename[strlen(filename) - 1] == '/')
-		token_count--;
-
-	if (!token_count)
-		token_count = 1;
-
-	return token_count;
+	return token_count ? token_count : 1;
 }
 
 /*
@@ -348,39 +346,30 @@ static int sqfs_join(char **strings, char *dest, int start, int end,
 }
 
 /*
- * Fills the given token list using its size (count) and a source string (str)
+ * Callers own the zeroed list and free all its entries, even on failure.
  */
 static int sqfs_tokenize(char **tokens, int count, const char *str)
 {
-	int i, j, ret = 0;
+	int j, ret = 0;
 	char *aux, *strc;
 
 	strc = strdup(str);
 	if (!strc)
 		return -ENOMEM;
 
-	if (!strcmp(strc, "/")) {
-		tokens[0] = strdup(strc);
-		if (!tokens[0]) {
-			ret = -ENOMEM;
-			goto free_strc;
+	for (j = 0; j < count; j++) {
+		aux = strtok(!j ? strc : NULL, "/");
+		if (!aux && j) {
+			ret = -EINVAL;
+			break;
 		}
-	} else {
-		for (j = 0; j < count; j++) {
-			aux = strtok(!j ? strc : NULL, "/");
-			tokens[j] = strdup(aux);
-			if (!tokens[j]) {
-				for (i = 0; i < j; i++)
-					free(tokens[i]);
-				ret = -ENOMEM;
-				goto free_strc;
-			}
+		tokens[j] = strdup(aux ? aux : "/");
+		if (!tokens[j]) {
+			ret = -ENOMEM;
+			break;
 		}
 	}
-
-free_strc:
 	free(strc);
-
 	return ret;
 }
 
@@ -656,9 +645,9 @@ static int sqfs_search_dir(struct squashfs_dir_stream *dirs, char **token_list,
 				goto out;
 			}
 
-			sym_tokens = malloc(token_count * sizeof(char *));
+			sym_tokens = calloc(token_count, sizeof(char *));
 			if (!sym_tokens) {
-				ret = -EINVAL;
+				ret = -ENOMEM;
 				goto out;
 			}
 
@@ -732,7 +721,11 @@ out:
 	free(rem);
 	free(path);
 	free(target);
-	free(sym_tokens);
+	if (sym_tokens) {
+		for (j = 0; j < token_count; j++)
+			free(sym_tokens[j]);
+		free(sym_tokens);
+	}
 	return ret;
 }
 

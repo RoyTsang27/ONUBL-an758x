@@ -24,6 +24,7 @@
  * The actual compression is based on zlib, see the other files.
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <malloc.h>
 #include <asm/byteorder.h>
@@ -215,24 +216,28 @@ static int cramfs_uncompress (unsigned long begin, unsigned long offset,
 	int size, total_size = 0;
 	int i;
 
-	cramfs_uncompress_init ();
+	if (cramfs_uncompress_init())
+		return -1;
 
 	for (i = 0; i < ((inode_size + 4095) >> 12); i++) {
-		/*
-		 * Bound each block's decompressed output to the remaining
-		 * declared size. Otherwise a crafted block can inflate past
-		 * the destination buffer (which is sized from inode->size).
-		 */
-		size = cramfs_uncompress_block ((void *) loadoffset,
-						inode_size - total_size,
-						(void *) (begin + curr_block),
-						(CRAMFS_32 (block_ptrs[i]) -
-						 curr_block));
-		if (size < 0)
-			return size;
+		unsigned long next_block = CRAMFS_32(block_ptrs[i]);
+
+		if (next_block < curr_block || next_block - curr_block > INT_MAX) {
+			total_size = -1;
+			break;
+		}
+		/* The destination can be exactly the size declared by the inode. */
+		size = cramfs_uncompress_block((void *)loadoffset,
+					       inode_size - total_size,
+					       (void *)(begin + curr_block),
+					       next_block - curr_block);
+		if (size < 0) {
+			total_size = size;
+			break;
+		}
 		loadoffset += size;
 		total_size += size;
-		curr_block = CRAMFS_32 (block_ptrs[i]);
+		curr_block = next_block;
 	}
 
 	cramfs_uncompress_exit ();

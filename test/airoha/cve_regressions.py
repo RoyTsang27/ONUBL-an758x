@@ -13,7 +13,7 @@ repo = Path(__file__).resolve().parents[2]
 
 
 def function(source, name):
-    match = re.search(r'^(?:static|int)[^;{}]*\b' + name + r'\([^;{}]*\)\n\{', source, re.M)
+    match = re.search(r'^(?:static|int|size_t)[^;{}]*\b' + name + r'\s*\([^;{}]*\)\n\{', source, re.M)
     assert match, name
     end, depth = match.end(), 1
     while depth:
@@ -806,3 +806,156 @@ int main(void)
 '''
 compile_run(dns_fixture + function(dns_source, 'dns_compare_name') + dns_cases,
             'lwip_dns')
+
+# These parsers are optional, so check them even on builds without the commands.
+sqfs = (repo / 'fs/squashfs/sqfs.c').read_text()
+sqfs_fixture = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int allocations;
+static char *duplicate(const char *s)
+{
+    return --allocations == 0 ? NULL : strdup(s);
+}
+#define strdup duplicate
+'''
+sqfs_cases = r'''
+int main(void)
+{
+    char *result;
+    allocations = 100;
+    result = sqfs_get_abs_path("/a//b/link", "../image");
+    assert(result && !strcmp(result, "a/image"));
+    free(result);
+    result = sqfs_get_abs_path("link", "../image");
+    assert(result && !strcmp(result, "/image"));
+    free(result);
+    assert(!sqfs_get_abs_path("link", "../../image"));
+    assert(!sqfs_get_abs_path("link", ""));
+    for (int i = 1; i <= 6; i++) {
+        allocations = i;
+        assert(!sqfs_get_abs_path("dir/link", "sub/file"));
+    }
+    puts("PASS: SquashFS path resolution, root boundary and partial allocation cleanup");
+}
+'''
+compile_run(sqfs_fixture + '\n'.join(function(sqfs, name) for name in (
+    'sqfs_count_tokens', 'sqfs_get_tokens_length', 'sqfs_join', 'sqfs_tokenize',
+    'sqfs_clean_base_path', 'sqfs_get_abs_path')) + sqfs_cases, 'sqfs_paths')
+
+cramfs = (repo / 'fs/cramfs/cramfs.c').read_text()
+inflate = (repo / 'fs/cramfs/uncompress.c').read_text()
+cramfs_fixture = r'''
+#include <assert.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <zlib.h>
+typedef uint32_t u32;
+struct cramfs_inode { u32 size; };
+#define CRAMFS_GET_OFFSET(inode) 1U
+#define CRAMFS_24(value) (value)
+#define CRAMFS_32(value) (value)
+static z_stream stream;
+static int cramfs_uncompress_init(void) { return inflateInit(&stream) != Z_OK; }
+static void cramfs_uncompress_exit(void) { assert(inflateEnd(&stream) == Z_OK); }
+'''
+cramfs_cases = r'''
+int main(void)
+{
+    struct {
+        struct cramfs_inode inode;
+        u32 end[2];
+        unsigned char data[256];
+    } file = { .inode.size = 4100 };
+    unsigned char input[4100] = {1}, out[4100];
+    uLongf first = 128, second = 128;
+    assert(compress(file.data, &first, input, 4096) == Z_OK);
+    assert(compress(file.data + first, &second, input + 4096, 4) == Z_OK);
+    file.end[0] = 12 + first;
+    file.end[1] = file.end[0] + second;
+    assert(cramfs_uncompress((unsigned long)&file, 0, (unsigned long)out) == 4100);
+    assert(!memcmp(input, out, sizeof(out)));
+    file.inode.size--;
+    out[4099] = 123;
+    assert(cramfs_uncompress((unsigned long)&file, 0, (unsigned long)out) < 0);
+    assert(out[4099] == 123);
+    file.end[1] = 0;
+    assert(cramfs_uncompress((unsigned long)&file, 0, (unsigned long)out) < 0);
+    puts("PASS: CramFS limits each block to the remaining output space");
+}
+'''
+compile_run(cramfs_fixture + function(inflate, 'cramfs_uncompress_block') +
+            function(cramfs, 'cramfs_uncompress') + cramfs_cases, 'cramfs', ['-lz'])
+
+btrfs = (repo / 'fs/btrfs/subvolume.c').read_text()
+strings = (repo / 'lib/string.c').read_text()
+btrfs_fixture = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef EUCLEAN
+#define EUCLEAN EINVAL
+#endif
+#undef PATH_MAX
+#define PATH_MAX 16
+#define BTRFS_NAME_LEN 8
+#define BTRFS_FIRST_FREE_OBJECTID 256
+#define BTRFS_FS_TREE_OBJECTID 5
+#define BTRFS_INODE_REF_KEY 1
+#define BTRFS_ROOT_BACKREF_KEY 2
+#define BTRFS_ROOT_ITEM_KEY 3
+#define strlcpy test_strlcpy
+#define strlcat test_strlcat
+typedef uint64_t u64;
+struct btrfs_key { u64 objectid, type, offset; };
+struct btrfs_fs_info { struct btrfs_root *tree_root; };
+struct btrfs_root { struct btrfs_fs_info *fs_info; struct btrfs_key root_key; };
+struct btrfs_path { u64 parent; };
+struct btrfs_inode_ref { int unused; };
+struct btrfs_root_ref { int unused; };
+static int name_size;
+#define btrfs_init_path(p) ((void)0)
+#define btrfs_release_path(p) ((void)0)
+#define btrfs_search_slot(a,b,key,p,c,d) ((p)->parent = (key)->objectid - 1, 1)
+#define btrfs_previous_item(a,b,c,d) 0
+#define btrfs_item_ptr(a,b,type) ((type *)NULL)
+#define btrfs_inode_ref_name_len(a,b) name_size
+#define btrfs_root_ref_name_len(a,b) name_size
+#define btrfs_root_ref_dirid(a,b) BTRFS_FIRST_FREE_OBJECTID
+#define read_extent_buffer(a,dst,c,n) memset(dst, 'x', n)
+#define btrfs_item_key_to_cpu(a,key,c) ((key)->offset = path.parent)
+#define btrfs_read_fs_root(fs,loc) ((fs)->tree_root)
+#define IS_ERR(root) 0
+#define PTR_ERR(root) (-1)
+'''
+btrfs_cases = r'''
+int main(void)
+{
+    struct btrfs_fs_info fs;
+    struct btrfs_root root = { .fs_info = &fs, .root_key.objectid = 7 };
+    char path[PATH_MAX];
+    fs.tree_root = &root;
+    name_size = 6;
+    assert(list_one_subvol(&root, path) == 0);
+    assert(!strcmp(path, "/xxxxxx/xxxxxx/"));
+    root.root_key.objectid++;
+    assert(list_one_subvol(&root, path) == -ENAMETOOLONG);
+    path[0] = 0;
+    assert(get_path_in_subvol(&root, 259, path) == -ENAMETOOLONG);
+    name_size = 4;
+    root.root_key.objectid = 8;
+    assert(list_one_subvol(&root, path) == -ENAMETOOLONG); /* leading slash */
+    puts("PASS: Btrfs subvolume and parent names fit including the leading slash and NUL");
+}
+'''
+compile_run(btrfs_fixture + function(strings, 'strlcpy') + function(strings, 'strlcat') +
+            function(btrfs, 'get_path_in_subvol') + function(btrfs, 'list_one_subvol') +
+            btrfs_cases, 'btrfs')
